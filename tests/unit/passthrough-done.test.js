@@ -1,9 +1,32 @@
 import { describe, expect, it, vi } from 'vitest';
-vi.mock('@/lib/usageDb.js', () => ({ trackPendingRequest: vi.fn(), appendRequestLog: vi.fn(async () => {}) }));
+vi.mock('@/lib/usageDb.js', () => ({ trackPendingRequest: vi.fn(), appendRequestLog: vi.fn(async () => {}), saveRequestDetail: vi.fn(async () => {}) }));
 vi.mock('../../open-sse/utils/usageTracking.js', () => ({ extractUsage: () => null, mergeUsage: () => null, hasValidUsage: () => false, estimateUsage: () => null, logUsage: vi.fn(), addBufferToUsage: value => value, filterUsageForFormat: value => value, COLORS: {} }));
 import { createPassthroughStreamWithLogger, createSSEStream } from '../../open-sse/utils/stream.js';
 import { FORMATS } from '../../open-sse/translator/formats.js';
 import { initTranslators } from '../../open-sse/translator/index.js';
+
+import { handleStreamingResponse } from '../../open-sse/handlers/chatCore/streamingHandler.js';
+import { createStreamController } from '../../open-sse/utils/streamHandler.js';
+import { cloakClaudeTools } from '../../open-sse/utils/claudeCloaking.js';
+
+it.each([true, false])('restores only mapped native Messages tools (terminated event: %s)', async terminated => {
+  const wait = { type: 'wait_20261101', name: 'wait' };
+  const { body, toolNameMap } = cloakClaudeTools({ tools: [{ name: 'session_wait', input_schema: { type: 'object' } }, wait] });
+  expect(body.tools[1]).toEqual(wait);
+  expect(body.tools[0].name).toBe('session_wait_ide');
+  const names = ['unknown_ide', wait.name, body.tools[0].name];
+  const events = names.map((name, index) => ({ type: 'content_block_start', index, content_block: {
+    type: index === 1 ? 'server_tool_use' : 'tool_use', id: `use_${index}`, name, input: {},
+  } }));
+  const wire = events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}`).join('\n\n') + (terminated ? '\n\n' : '');
+  const { response } = await handleStreamingResponse({
+    providerResponse: new Response(wire, { headers: { 'content-type': 'text/event-stream' } }),
+    provider: 'claude', sourceFormat: FORMATS.CLAUDE, targetFormat: FORMATS.CLAUDE,
+    body, toolNameMap, stream: true, streamController: createStreamController(), requestStartTime: Date.now(),
+  });
+  const expected = wire.replace('"name":"session_wait_ide"', '"name":"session_wait"');
+  expect(await response.text()).toContain(expected);
+});
 
 async function stream(chunks) {
   const input = new ReadableStream({ start(controller) { for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk)); controller.close(); } });

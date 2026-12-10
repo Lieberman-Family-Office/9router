@@ -50,6 +50,13 @@ function lookup(fullId, requestedKind) {
   const providerId = ALIAS_TO_ID[alias] || alias;
   const providerInfo = AI_PROVIDERS[providerId];
 
+  if (fullId === "cc/claude-opus-5-5(high)" && (!requestedKind || requestedKind === "llm")) {
+    return {
+      id: fullId, name: "Claude Opus 5.5 (high)", kind: "llm", owned_by: alias,
+      endpoint: "/v1/messages", capabilities: { async_tools: { supported: true } },
+    };
+  }
+
   // PROVIDER_MODELS lookup (by alias key, fallback to providerId)
   const list = PROVIDER_MODELS[alias] || PROVIDER_MODELS[providerId] || [];
   const m = requestedKind

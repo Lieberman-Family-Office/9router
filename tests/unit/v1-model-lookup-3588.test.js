@@ -10,6 +10,45 @@ vi.mock("../../src/app/api/v1/models/route.js", () => ({
 
 const { GET } = await import("../../src/app/api/v1/models/[...model]/route.js");
 
+const { GET: getInfo } = await import("../../src/app/api/v1/models/info/route.js");
+const { getCapabilitiesForModel, aggregateComboCapabilities } = await import("../../open-sse/providers/capabilities.js");
+const verified = "cc/claude-opus-5-5(high)";
+
+function lookupInfo(id, kind) {
+  const query = new URLSearchParams({ id });
+  if (kind) query.set("kind", kind);
+  return getInfo(new Request(`https://router.test/v1/models/info?${query}`));
+}
+
+describe("native async tool metadata", () => {
+  it("identifies the verified native Messages route", async () => {
+    const response = await lookupInfo(verified);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      id: verified, endpoint: "/v1/messages", capabilities: { async_tools: { supported: true } },
+    });
+  });
+
+  it.each([
+    ["cc/claude-opus-5-5", "llm", 200],
+    ["cc/claude-sonnet-5", "llm", 200],
+    ["kr/claude-opus-5-5", "llm", 200],
+    ["cc/claude-opus-5-5(low)", "llm", 404],
+    ["claude/claude-opus-5-5(high)", "llm", 404],
+    ["my-combo", "llm", 404],
+    [verified, "image", 404],
+  ])("does not advertise native async tools for %s (%s)", async (id, kind, status) => {
+    const response = await lookupInfo(id, kind);
+    expect(response.status).toBe(status);
+    expect(await response.json()).not.toHaveProperty("capabilities.async_tools");
+  });
+
+  it("keeps the claim out of generic model and combo capabilities", () => {
+    expect(getCapabilitiesForModel("cc", "claude-opus-5-5(high)")).not.toHaveProperty("async_tools");
+    expect(aggregateComboCapabilities([verified])).not.toHaveProperty("async_tools");
+  });
+});
+
 const chatModel = {
   id: "cc/claude-sonnet-5",
   object: "model",
