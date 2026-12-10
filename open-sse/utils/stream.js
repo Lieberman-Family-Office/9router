@@ -1,5 +1,6 @@
 import { translateResponse, initState } from "../translator/index.js";
 import { FORMATS } from "../translator/formats.js";
+import { restoreToolNames } from "./opencodeFingerprint.js";
 import { trackPendingRequest, appendRequestLog } from "@/lib/usageDb.js";
 import managed from "../../src/lib/db/managed.cjs";
 import { extractUsage, mergeUsage, hasValidUsage, estimateUsage, logUsage, addBufferToUsage, filterUsageForFormat, COLORS } from "./usageTracking.js";
@@ -72,6 +73,10 @@ export function createSSEStream(options = {}) {
         // it is in. Absent/undefined means "unknown", i.e. do not defer.
         targetFormat }
     : null;
+
+  function restoreNativeStart(event) {
+    return event?.type === "content_block_start" ? restoreToolNames(event, toolNameMap) : event;
+  }
 
   let totalContentLength = 0;
   let accumulatedContent = "";
@@ -151,7 +156,8 @@ export function createSSEStream(options = {}) {
 
           if (trimmed.startsWith("data:") && trimmed.slice(5).trim() !== "[DONE]") {
             try {
-              const parsed = JSON.parse(trimmed.slice(5).trim());
+              const event = JSON.parse(trimmed.slice(5).trim());
+              const parsed = restoreNativeStart(event);
               if (parsed.type === "response.completed" || parsed.service_tier !== undefined) {
                 returnedServiceTier = serviceTier(parsed.response?.service_tier ?? parsed.service_tier);
               }
@@ -228,7 +234,7 @@ export function createSSEStream(options = {}) {
                 parsed.usage = filterUsageForFormat(buffered, FORMATS.OPENAI);
                 output = `data: ${JSON.stringify(parsed)}\n`;
                 injectedUsage = true;
-              } else if (idFixed || fieldsInjected) {
+              } else if (parsed !== event || idFixed || fieldsInjected) {
                 output = `data: ${JSON.stringify(parsed)}\n`;
                 injectedUsage = true;
               }
@@ -415,6 +421,11 @@ export function createSSEStream(options = {}) {
             if (buffer.startsWith("data:") && !buffer.startsWith("data: ")) {
               output = "data: " + buffer.slice(5);
             }
+            if (toolNameMap?.size && output.startsWith("data: ")) {
+              const event = parseSSELine(output);
+              const restored = restoreNativeStart(event);
+              if (restored !== event) output = `data: ${JSON.stringify(restored)}`;
+            }
             reqLogger?.appendConvertedChunk?.(output);
             controller.enqueue(sharedEncoder.encode(output));
           }
@@ -534,9 +545,10 @@ export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, p
   });
 }
 
-export function createPassthroughStreamWithLogger(provider = null, reqLogger = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null) {
+export function createPassthroughStreamWithLogger(provider = null, reqLogger = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, toolNameMap = null) {
   return createSSEStream({
     mode: STREAM_MODE.PASSTHROUGH,
+    toolNameMap,
     provider,
     reqLogger,
     model,
