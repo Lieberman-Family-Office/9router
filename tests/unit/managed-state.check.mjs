@@ -27,7 +27,9 @@ try {
     db.exec(buildCreateTableSql(name, definition));
     for (const index of definition.indexes || []) db.exec(index);
   }
-  db.exec("INSERT INTO _meta VALUES('schemaVersion','1'),('backupSchemaVersion','1')");
+  const meta = db.prepare("INSERT INTO _meta(key,value) VALUES (?,?)");
+  meta.run("schemaVersion", String(manifest.migrationVersion));
+  meta.run("backupSchemaVersion", String(manifest.schemaVersion));
   managed.enrollRefreshStore(refresh);
   const verify = () => managed.verifyManagedDatabase(file, build, enrolled, refresh);
   assert.equal(verify().protocol, 1);
