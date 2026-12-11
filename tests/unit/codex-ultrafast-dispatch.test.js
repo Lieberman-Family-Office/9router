@@ -199,7 +199,7 @@ it("preserves Ultrafast model, effort, and account on a real executor retry", as
   const executor = new CodexExecutor();
   executor.config = { ...executor.config, retry: { 503: { attempts: 1, delayMs: 0 } } };
   mocks.transport.mockResolvedValueOnce(new Response('event: error\ndata: {"error":{"message":"server_is_overloaded"}}\n\n', { headers: { "Content-Type": "text/event-stream" } }));
-  const result = await executor.execute({ model: "gpt-6-astra-ultrafast-high", body: { model: "gpt-6-astra-ultrafast-high", input: "OK" }, stream: true, credentials: { connectionId: "eligible", accessToken: "eligible-test", providerSpecificData: { chatgptAccountId: "test-workspace" } } });
+  const result = await executor.execute({ model: "gpt-6-astra-ultrafast-high", body: { model: "gpt-6-astra-ultrafast-high", input: "OK" }, stream: true, credentials: { connectionId: "eligible", availableAccountCount: 1, accessToken: "eligible-test", providerSpecificData: { chatgptAccountId: "test-workspace" } } });
   expect(await result.response.text()).toContain("response.completed");
   expect(mocks.transport).toHaveBeenCalledTimes(2);
   for (const [, options] of mocks.transport.mock.calls) {

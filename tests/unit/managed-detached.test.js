@@ -1,5 +1,8 @@
 import { beforeEach, afterEach, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import managed from '../../src/lib/db/managed.cjs';
 const jobs = vi.hoisted(() => ({ usage: null, detail: null }));
 vi.mock('@/lib/usageDb.js', () => ({
@@ -8,9 +11,15 @@ vi.mock('@/lib/usageDb.js', () => ({
   appendRequestLog: async () => {}, trackPendingRequest: () => {},
 }));
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
-beforeEach(() => vi.stubEnv('NINEROUTER_MANAGED_WORKER', '1'));
+let dataDir;
+beforeEach(() => {
+  dataDir = mkdtempSync(join(tmpdir(), '9r-detached-'));
+  vi.stubEnv('DATA_DIR', dataDir);
+  vi.stubEnv('NINEROUTER_MANAGED_WORKER', '1');
+});
 afterEach(() => {
   vi.unstubAllEnvs();
+  rmSync(dataDir, { recursive: true, force: true });
   delete globalThis[Symbol.for('9router.managed.work')];
 });
 it('retains detached usage persistence after callback returns', async () => {

@@ -19,14 +19,17 @@ beforeEach(async () => {
     db.exec(buildCreateTableSql(name, definition));
     for (const index of definition.indexes || []) db.exec(index);
   }
-  db.exec("INSERT INTO _meta VALUES('schemaVersion','1'),('backupSchemaVersion','1')");
+  const manifest = await managed.createManifest(path.resolve(import.meta.dirname, '../..'));
+  const meta = db.prepare('INSERT INTO _meta(key,value) VALUES (?,?)');
+  meta.run('schemaVersion', String(manifest.migrationVersion));
+  meta.run('backupSchemaVersion', String(manifest.schemaVersion));
   db.prepare('INSERT INTO providerConnections VALUES(?,?,?,?,?,?,?,?,?,?)').run(
     'fake-id', 'github', 'oauth', 'before', 'fake@example.invalid', 1, 1,
     JSON.stringify({ accessToken: 'fake-old-access', refreshToken: 'fake-old-refresh', providerSpecificData: {
       copilotToken: 'fake-old-copilot', copilotTokenExpiresAt: 1, usage: 7,
     } }), 'now', 'now');
   const receipt = path.join(directory, 'enrolled.json');
-  fs.writeFileSync(receipt, JSON.stringify(await managed.createManifest(path.resolve(import.meta.dirname, '../..'))), { mode: 0o600 });
+  fs.writeFileSync(receipt, JSON.stringify(manifest), { mode: 0o600 });
   const refresh = path.join(directory, 'refresh.sqlite');
   managed.enrollRefreshStore(refresh);
   Object.assign(process.env, { DATA_DIR: root, NINEROUTER_MANAGED_WORKER: '1',
@@ -56,6 +59,7 @@ afterEach(() => {
   vi.doUnmock('open-sse/index.js');
   vi.doUnmock('open-sse/executors/index.js');
   vi.doUnmock('dns');
+  vi.doUnmock('undici');
   vi.doUnmock('open-sse/services/usage.js');
   vi.doUnmock('@/lib/network/connectionProxy');
   vi.doUnmock('next/server');
@@ -65,7 +69,7 @@ it.each(['example.invalid', 'cloudcode-pa.googleapis.com'])('single-attempt mana
   const resolver = vi.fn(function () { return { setServers() {}, resolve4(_host, callback) { callback(new Error('isolated DNS refusal')); } }; });
   vi.doMock('dns', () => ({ Resolver: resolver }));
   const issuer = vi.fn(async () => { throw new Error('accepted; response lost'); });
-  vi.stubGlobal('fetch', issuer);
+  vi.doMock('undici', async () => ({ ...await vi.importActual('undici'), fetch: issuer }));
   const { proxyAwareFetch } = await import('../../open-sse/utils/proxyFetch.js');
   const { dedupRefresh } = await import('../../open-sse/services/tokenRefresh/dedup.js');
   await expect(dedupRefresh('fake-provider', host, () => proxyAwareFetch(`https://${host}/token`,
@@ -111,7 +115,7 @@ it('uncertain and pending Copilot exchanges are never reclaimed', async () => {
 
 it('usage real GET refreshes without an enabled proxy and persists Copilot generation', async () => {
   const issuer = vi.fn(async () => ({ ok: true, json: async () => ({ token: 'fake-new-copilot', expires_at: 1900000000 }) }));
-  vi.stubGlobal('fetch', issuer);
+  vi.doMock('undici', async () => ({ ...await vi.importActual('undici'), fetch: issuer }));
   const { GithubExecutor } = await import('../../open-sse/executors/github.js');
   vi.doMock('open-sse/index.js', () => ({}));
   vi.doMock('open-sse/executors/index.js', () => ({ getExecutor: () => new GithubExecutor() }));
@@ -145,7 +149,8 @@ it('translator actual POST carries family generations to real repository and kee
 });
 
 it('real Kiro managed refresh returns the supported OAuth family', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ accessToken: 'fake-kiro', refreshToken: 'fake-kiro-rotate', expiresIn: 3600 }) })));
+  const issuer = vi.fn(async () => ({ ok: true, json: async () => ({ accessToken: 'fake-kiro', refreshToken: 'fake-kiro-rotate', expiresIn: 3600 }) }));
+  vi.doMock('undici', async () => ({ ...await vi.importActual('undici'), fetch: issuer }));
   const { refreshKiroToken } = await import('../../open-sse/services/tokenRefresh.js');
   const result = await refreshKiroToken('fake-kiro-old', { authMethod: 'social', profileArn: 'fake-profile' });
   expect(Object.keys(result.refreshGenerations)).toEqual(['oauth']);
