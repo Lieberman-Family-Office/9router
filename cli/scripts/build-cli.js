@@ -276,7 +276,9 @@ async function buildCliPackage() {
   }
   // Managed IPC shares a process-global registry with the bundled application.
   fs.mkdirSync(path.join(cliAppDir, 'src/lib/db'), { recursive: true });
-  fs.copyFileSync(path.join(appDir, 'src/lib/db/managed.cjs'), path.join(cliAppDir, 'src/lib/db/managed.cjs'));
+  for (const name of ['managed.cjs', 'managed-route-cache.cjs']) {
+    fs.copyFileSync(path.join(appDir, 'src/lib/db', name), path.join(cliAppDir, 'src/lib/db', name));
+  }
 
   // Step 3a2: Ship mid-turn steering beside custom-server.js; its loader checks handlers/responsesWs.
   // Without this the published CLI only attaches it from a hot-patched ~/.9router/lib copy.
