@@ -19,6 +19,7 @@ describe("Codex Refresh Token", () => {
   });
 
   afterEach(() => {
+    vi.doUnmock('undici');
     global.fetch = originalFetch;
   });
 
@@ -27,7 +28,7 @@ describe("Codex Refresh Token", () => {
       ok: true,
       json: () => Promise.resolve(payload),
     });
-    global.fetch = fetchMock;
+    vi.doMock('undici', async () => ({ ...await vi.importActual('undici'), fetch: fetchMock }));
     return fetchMock;
   }
 

@@ -69,9 +69,12 @@ if (process.argv[2] === 'child') {
         db.exec(buildCreateTableSql(table, definition));
         for (const index of definition.indexes || []) db.exec(index);
       }
-      db.exec("INSERT INTO _meta VALUES('schemaVersion','1'),('backupSchemaVersion','1')");
+      const compatibility = await managed.createManifest(path.resolve(import.meta.dirname, '../..'));
+      const meta = db.prepare('INSERT INTO _meta(key,value) VALUES (?,?)');
+      meta.run('schemaVersion', String(compatibility.migrationVersion));
+      meta.run('backupSchemaVersion', String(compatibility.schemaVersion));
       const manifest = path.join(home, 'enrolled.json');
-      fs.writeFileSync(manifest, JSON.stringify(await managed.createManifest(path.resolve(import.meta.dirname, '../..'))), { mode: 0o600 });
+      fs.writeFileSync(manifest, JSON.stringify(compatibility), { mode: 0o600 });
       const refresh = path.join(home, 'refresh.sqlite');
       managed.enrollRefreshStore(refresh, 2);
       child = fork(import.meta.filename, ['child'], {
