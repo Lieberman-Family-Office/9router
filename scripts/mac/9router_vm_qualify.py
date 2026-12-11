@@ -237,15 +237,30 @@ def validate_measurement(name, measurement):
         )
 
 
+def provenance_fields(binding):
+    return {key: binding[key] for key in ("release_provenance",) if key in binding}
+
+
+def require_same_provenance(observed, expected):
+    require(
+        provenance_fields(observed) == provenance_fields(expected),
+        "release provenance differs",
+    )
+
+
 def validate_export_identity(record, expected):
     require(
         isinstance(record, dict) and isinstance(expected, dict),
         "qualification identity unreadable",
     )
-    identity = {key: record.get(key) for key in BINDINGS}
+    require_same_provenance(record, expected)
+    identity = {
+        **{key: record.get(key) for key in BINDINGS},
+        **provenance_fields(record),
+    }
     require(
         all(key in expected for key in BINDINGS)
-        and identity == {key: expected[key] for key in BINDINGS},
+        and all(identity[key] == expected[key] for key in BINDINGS),
         "qualification identity differs from current run",
     )
     require(
@@ -1303,6 +1318,7 @@ def prepare_scope(tgz, binding, *, run_id=None, install=True):
     scope = {
         "protocol": 1,
         "phase": "qualification",
+        **provenance_fields(binding),
         "run_id": run_id,
         "namespace": binding["namespace"],
         "home": str(home),
@@ -2418,6 +2434,16 @@ def cmd_guest(args):
         "guest input is outside qualification storage",
     )
     source_binding(ROOT, binding)
+    if "release_provenance" in binding:
+        pinned = verify_cross_release(
+            ROOT,
+            Path(args.tgz),
+            run_root / "original-receipt.json",
+            binding["release_provenance"],
+        )
+        require(
+            pinned == binding["runtime_sha256"], "pinned controller runtime differs"
+        )
     execution_file = run_root / "execution.json"
     deadline = time.monotonic() + 90
     while not execution_file.exists() and time.monotonic() < deadline:
@@ -2476,6 +2502,7 @@ def cmd_guest(args):
             guest_binary_bindings() == binding["guest_binaries"],
             "guest binaries changed before tests",
         )
+        identity.update(provenance_fields(binding))
         identity.update(
             execution_id=execution["execution_id"],
             manifest_sha256=package["manifest_sha256"],
@@ -2522,6 +2549,7 @@ def cmd_guest(args):
             1800,
         )
         result = private_json(result_path)
+        require_same_provenance(result, binding)
         require(
             result.get("success") is True
             and result.get("tarballSha256") == binding["sha256"]
@@ -2625,6 +2653,100 @@ def host_metadata(devbox_id, sdk_root):
     return result
 
 
+def commit_blob(root, commit, relative):
+    require(
+        isinstance(commit, str) and re.fullmatch(r"[a-f0-9]{40}", commit),
+        "exact source commit required",
+    )
+    require(
+        output(["git", "cat-file", "-t", commit], root) == "commit",
+        "source object is not a commit",
+    )
+    return subprocess.run(
+        ["git", "show", f"{commit}:{relative}"],
+        cwd=root,
+        capture_output=True,
+        check=True,
+        timeout=30,
+    ).stdout
+
+
+def verify_cross_release(root, tgz, receipt_path, pins):
+    require(
+        digest(pins["original_receipt_sha256"])
+        and sha256(regular(receipt_path)) == pins["original_receipt_sha256"],
+        "original receipt digest differs",
+    )
+    receipt = private_json(receipt_path)
+    require(
+        receipt.get("result") == receipt.get("guest_result") == "pass"
+        and not receipt.get("failure"),
+        "original qualification did not pass",
+    )
+    validate_export_identity(receipt, receipt)
+    controller_module().verify_qualification_evidence(receipt)
+    validate_cleanup(receipt["cleanup"])
+    require(
+        receipt["source_commit"] == pins["package_source_commit"]
+        and receipt["source_patch_sha256"] == hashlib.sha256(b"").hexdigest(),
+        "original package source differs or has a patch",
+    )
+    require(
+        package_preflight(tgz) == pins["package_sha256"] == receipt["sha256"],
+        "original package digest differs",
+    )
+    with tarfile.open(tgz, "r:gz") as archive:
+        version = json.load(archive.extractfile("package/package.json"))["version"]
+        require(
+            archive_package_hashes(archive) == receipt["package_files"],
+            "original full package manifest differs",
+        )
+        manifest = archive.extractfile("package/app/hotswap-manifest.json").read()
+    require(
+        hashlib.sha256(manifest).hexdigest() == receipt["manifest_sha256"]
+        and json.loads(manifest)["persistenceFingerprint"]
+        == receipt["persistenceFingerprint"],
+        "original managed manifest differs",
+    )
+    package = json.loads(
+        commit_blob(root, pins["package_source_commit"], "cli/package.json")
+    )
+    require(package["version"] == version, "package source version differs")
+    runtime = {
+        name: hashlib.sha256(
+            commit_blob(root, pins["controller_source_commit"], path)
+        ).hexdigest()
+        for name, path in RUNTIME_SOURCES.items()
+    }
+    require(
+        runtime == source_runtime_hashes(root), "pinned controller source bytes differ"
+    )
+    return {
+        **runtime,
+        **{key: receipt["runtime_sha256"][key] for key in ("caddy", "node")},
+    }
+
+
+def stage_cross_release(args, tgz, stage):
+    options = (
+        "package_source_commit",
+        "controller_source_commit",
+        "original_receipt_sha256",
+        "original_receipt",
+    )
+    values = {name: getattr(args, name, None) for name in options}
+    if not any(values.values()):
+        return {}
+    require(all(values.values()), "all cross-release provenance pins are required")
+    receipt = Path(values.pop("original_receipt"))
+    pins = {**values, "package_sha256": sha256(tgz)}
+    saved = stage / "original-receipt.json"
+    shutil.copyfile(receipt, saved)
+    saved.chmod(0o600)
+    verify_cross_release(ROOT, tgz, saved, pins)
+    return {"release_provenance": pins}
+
+
 def host_stage(tgz, args, stage):
     commit = output(["git", "rev-parse", "HEAD"], ROOT)
     require(re.fullmatch(r"[a-f0-9]{40}", commit), "source commit unreadable")
@@ -2705,6 +2827,7 @@ def host_stage(tgz, args, stage):
         "source_files": files,
         "source_runtime_sha256": source_runtime_hashes(ROOT),
         "bundle_sha256": sha256(bundle),
+        **stage_cross_release(args, tgz, stage),
     }
 
 
@@ -2808,6 +2931,7 @@ def download_guest_evidence(args, remote, evidence, devbox):
 
 def host_export_expectations(evidence, binding, tgz, execution_id, manifest_hash):
     identity = private_json(evidence / "identity.json")
+    require_same_provenance(identity, binding)
     require(
         identity.get("required_checks") == sorted(CHECKS | PREREQUISITES),
         "exported required check roster differs",
@@ -2897,8 +3021,12 @@ def complete_host_qualification(
     if not record.get("failure") and record.get("guest_result") == "pass":
         try:
             record = finish(record, evidence, exported_expected)
-            QUALIFIED.mkdir(parents=True, exist_ok=True, mode=0o700)
-            new_json(QUALIFIED / (binding["sha256"] + ".json"), record)
+            # A cross-release receipt must never replace the original package receipt.
+            destination = (
+                evidence / "qualified" if "release_provenance" in binding else QUALIFIED
+            )
+            destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+            new_json(destination / (binding["sha256"] + ".json"), record)
         except (OSError, ValueError, KeyError, TypeError) as error:
             record["result"] = "fail"
             record["failure"] = "receipt:" + type(error).__name__
@@ -3341,6 +3469,13 @@ def portable_runtime_arguments(args):
     return ["--portable-node"] if getattr(args, "portable_node", False) is True else []
 
 
+def upload_prior_receipt(binding, stage, remote, name, devbox):
+    if "release_provenance" in binding:
+        target = str(remote / "original-receipt.json")
+        devbox("upload", name, str(stage / "original-receipt.json"), target)
+        devbox("exec", name, "--", "/bin/chmod", "600", target)
+
+
 def cmd_run(args):
     validate_host_qualification(args)
     sdk_root = Path(args.sdk_root).resolve()
@@ -3485,6 +3620,7 @@ def cmd_run(args):
             "candidate.tgz",
         ):
             devbox("upload", args.devbox_name, str(stage / name), str(remote / name))
+        upload_prior_receipt(binding, stage, remote, args.devbox_name, devbox)
         setup = (
             "import hashlib,json,pathlib,subprocess,sys; r=pa"
             "thlib.Path(sys.argv[1]); b=json.loads((r/'input."
@@ -3602,6 +3738,13 @@ def add_run_arguments(command):
     )
     command.add_argument("--portable-node", action="store_true")
     command.add_argument("--source-file", action="append")
+    for pin in (
+        "package-source-commit",
+        "controller-source-commit",
+        "original-receipt",
+        "original-receipt-sha256",
+    ):
+        command.add_argument("--" + pin)
     command.add_argument("--evidence", required=True)
     command.add_argument("--timeout", type=int, default=7200)
 

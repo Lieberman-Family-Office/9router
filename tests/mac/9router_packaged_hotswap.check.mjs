@@ -89,6 +89,7 @@ const sanitize = text => secrets.reduce((out, secret) => out.replaceAll(secret, 
 const report = { schema: 1, scope: 'deterministic packaged continuity and separate intentional crash recovery; not live-provider qualification',
   provider: 'deterministic-guest-fixture', success: false, tarballSha256: expectedDigest,
   fixtureSha256: sha(regular(new URL(import.meta.url))), qualificationScopeSha256: sha(scopeBytes),
+  ...(Object.hasOwn(scope, 'release_provenance') ? { release_provenance: scope.release_provenance } : {}),
   source_commit: scope.source_commit, source_patch_sha256: scope.source_patch_sha256, namespace: scope.namespace,
   runtime_sha256: scope.runtime_sha256, run_id: scope.run_id, transitions, endpointChecks, failures,
   productionCredentials: false, nativeAdapter: 'node:sqlite', liveProviderQualification: false, releaseTreesRetained: true };
@@ -474,7 +475,19 @@ try {
   sync('/usr/bin/tar', ['-xzf', tarball, '-C', extracted]);
   assert.equal(sha(regular(tarball)), expectedDigest);
   version = JSON.parse(regular(path.join(staging, 'package.json'))).version; assert.match(version, /^[A-Za-z0-9][A-Za-z0-9._-]*$/);
-  assert.equal(version, JSON.parse(regular(path.join(source, 'cli/package.json'))).version);
+  if (Object.hasOwn(scope, 'release_provenance')) {
+    const pins = scope.release_provenance;
+    assert.match(pins.package_source_commit, /^[a-f0-9]{40}$/);
+    assert.match(pins.controller_source_commit, /^[a-f0-9]{40}$/);
+    assert.match(pins.original_receipt_sha256, /^[a-f0-9]{64}$/);
+    assert.equal(pins.package_sha256, expectedDigest);
+    const pkg = sync('git', ['-C', source, 'show', `${pins.package_source_commit}:cli/package.json`]);
+    assert.equal(version, JSON.parse(pkg).version);
+    const treeBlob = sync('git', ['-C', source, 'rev-parse', `${pins.controller_source_commit}:scripts/mac/9router_hotswap.py`]);
+    assert.equal(sync('git', ['-C', source, 'hash-object', controllerFile]), treeBlob);
+  } else {
+    assert.equal(version, JSON.parse(regular(path.join(source, 'cli/package.json'))).version);
+  }
   for (const release of Object.values(installations)) {
     assert.equal(path.relative(path.join(data, 'releases'), release).split(path.sep)[0], version, 'Worker release version confinement differs');
     fs.mkdirSync(path.dirname(release), { recursive: true, mode: 0o700 });
