@@ -423,18 +423,40 @@ def finish(record, evidence, expected):
     return {**record, "result": "pass"}
 
 
-def stop_devbox(name):
+def stop_devbox(name, invoke=None):
     require(
         isinstance(name, str)
         and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) is not None,
         "exact devbox name required",
     )
-    subprocess.run(
-        ["devbox", "stop", name, "--force"],
-        check=True,
-        capture_output=True,
-        timeout=120,
-    )
+    if invoke is None:
+
+        def invoke(*args, timeout=120):
+            return output(["devbox", *args], timeout=timeout)
+
+    try:
+        invoke("stop", name, "--force")
+    except subprocess.CalledProcessError as error:
+        # Probe the same CLI only on failure; never copy either command's output.
+        version = "unknown"
+        try:
+            value = invoke("version", timeout=5)
+            if re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", value):
+                version = value
+        except (OSError, subprocess.SubprocessError, ValueError):
+            # Leave the version unknown so the probe cannot mask the stop failure.
+            pass
+        text = error.stderr.strip().lower() if isinstance(error.stderr, str) else ""
+        error.stop_diagnostic = {
+            "cli_version": version,
+            "returncode": error.returncode,
+            "category": {
+                "permission denied": "permission-denied",
+                "not logged in": "not-authenticated",
+                "context deadline exceeded": "deadline-exceeded",
+            }.get(text, "unclassified"),
+        }
+        raise
 
 
 def cleanup_action(cleanup, key, label, action, *args):
@@ -443,6 +465,8 @@ def cleanup_action(cleanup, key, label, action, *args):
         cleanup[key] = True
     except BaseException as error:
         cleanup["failure"] = label + ":" + type(error).__name__
+        if label == "stop" and hasattr(error, "stop_diagnostic"):
+            cleanup["stop_diagnostic"] = error.stop_diagnostic
 
 
 def observe_shutdown(cleanup, name, devbox_id, metadata, wait, clock, now):
@@ -2864,7 +2888,7 @@ def complete_host_qualification(
             work,
             metadata,
             close,
-            stop=lambda name: devbox("stop", name, "--force"),
+            stop=lambda name: stop_devbox(name, devbox),
         )
     record["authorization"] = binding["authorization"]
     if record.get("cleanup", {}).get("verified"):

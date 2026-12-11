@@ -492,6 +492,88 @@ class LifecycleTest(unittest.TestCase):
                 self.assertIn("stop:fixture-box", events)
                 self.assertIn("wait", events)
 
+    def test_nonzero_stop_blocks_receipt_after_confirmed_shutdown(self):
+        from types import SimpleNamespace
+
+        secret = "synthetic-private-marker"
+        for stderr, version, category, safe_version in (
+            ("Permission denied", "0.0.195", "permission-denied", "0.0.195"),
+            (
+                f"Permission denied: {secret}",
+                f"0.0.195 {secret}",
+                "unclassified",
+                "unknown",
+            ),
+        ):
+            with self.subTest(category=category), TemporaryDirectory() as directory:
+                root = Path(directory)
+                record, expected = fixture(root)
+                args = SimpleNamespace(
+                    devbox_name="fixture-box", devbox_id="fixture-id"
+                )
+                receipts = root / "receipts"
+                stop_error = qualify.subprocess.CalledProcessError(
+                    7,
+                    ["devbox", "stop", "fixture-box", "--force"],
+                    output=secret,
+                    stderr=stderr,
+                )
+
+                def devbox(*argv, **kwargs):
+                    if argv == ("version",):
+                        return version
+                    self.assertEqual(argv, ("stop", "fixture-box", "--force"))
+                    raise stop_error
+
+                lifecycle = qualify.qualification_lifecycle
+                ticks = [0.0]
+
+                def run(*args, **kwargs):
+                    return lifecycle(
+                        *args,
+                        **kwargs,
+                        wait=lambda s: ticks.__setitem__(0, ticks[0] + s),
+                        clock=lambda: ticks[0],
+                        now=lambda: 1000 + ticks[0],
+                    )
+
+                with (
+                    patch.object(qualify, "QUALIFIED", receipts),
+                    patch.object(qualify, "qualification_lifecycle", run),
+                ):
+                    result = qualify.complete_host_qualification(
+                        args,
+                        {"authorization": {}, "sha256": record["sha256"]},
+                        lambda: record,
+                        self.fixture_metadata([], None),
+                        devbox,
+                        root,
+                        expected,
+                        lambda: None,
+                        root / "claim",
+                    )
+                host = json.loads((root / "host.json").read_text())
+                cleanup = host["cleanup"]
+                self.assertEqual(
+                    cleanup["stop_diagnostic"],
+                    {
+                        "cli_version": safe_version,
+                        "returncode": 7,
+                        "category": category,
+                    },
+                )
+                self.assertEqual(
+                    [o["state"] for o in cleanup["observations"]],
+                    ["stopped", "stopped"],
+                )
+                self.assertTrue(
+                    all(o["instance_id"] is None for o in cleanup["observations"])
+                )
+                self.assertFalse(cleanup["stop_succeeded"])
+                self.assertFalse(receipts.exists())
+                self.assertEqual(result, 1)
+                self.assertNotIn(secret, json.dumps(host))
+
     def test_successful_callback_is_not_a_qualification_receipt(self):
         result, _ = self.exercise()
         self.assertEqual(result["result"], "incomplete")
