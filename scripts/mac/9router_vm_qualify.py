@@ -2327,8 +2327,39 @@ def cmd_credential_export(args):
     return 0
 
 
+def reconcile_refusal_fields(error):
+    if not isinstance(error, subprocess.CalledProcessError):
+        return {}
+    argv = error.cmd
+    if (
+        not isinstance(argv, list)
+        or len(argv) != 5
+        or argv != controller_argv(argv[3], "reconcile")
+    ):
+        return {}
+    # Only emit labels: the controller can append upstream messages or paths.
+    text = error.stderr.rstrip("\r\n") if isinstance(error.stderr, str) else ""
+    reason = text.removeprefix("refused: reconciliation: ")
+    category = "unclassified"
+    if text.startswith("refused: qualification scope: "):
+        category = "qualification-scope"
+    elif reason != text:
+        if reason.startswith("enrollment public readiness failed: "):
+            category = "public-readiness"
+        else:
+            category = {
+                "private authenticated readiness probe failed": "private-readiness",
+                "native managed persistence check refused": "managed-persistence",
+                "enrollment worker readiness unproven": "worker-readiness",
+                "enrollment route identity differs": "route-identity",
+                "deployment busy": "deployment-busy",
+            }.get(reason, category)
+    return {"returncode": error.returncode, "refusal_category": category}
+
+
 def guest_failure_record(error):
     return {
+        **reconcile_refusal_fields(error),
         "type": type(error).__name__,
         "blocker": str(error)
         if isinstance(error, ValueError)

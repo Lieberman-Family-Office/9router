@@ -1427,6 +1427,36 @@ class ConcurrentApiTest(unittest.TestCase):
 
 
 class ContinuousSigninTest(unittest.TestCase):
+    def test_reconcile_refusal_exports_only_code_and_allowlisted_category(self):
+        secret = "synthetic-private-marker"
+        prefix = "refused: reconciliation: "
+        for stderr, category in (
+            (
+                "refused: reconciliation: private authenticated readiness probe failed",
+                "private-readiness",
+            ),
+            (
+                f"{prefix}enrollment public readiness failed: {secret}",
+                "public-readiness",
+            ),
+            (f"refused: reconciliation: {secret}", "unclassified"),
+        ):
+            with self.subTest(category=category):
+                args = qualify.controller_argv(Path("/guest") / secret, "reconcile")
+                child = qualify.subprocess.CalledProcessError(
+                    7, args, output=secret, stderr=stderr + "\n"
+                )
+                with (
+                    patch.object(qualify.subprocess, "run", side_effect=child),
+                    self.assertRaises(qualify.subprocess.CalledProcessError) as caught,
+                ):
+                    qualify.output(args)
+                record = qualify.guest_failure_record(caught.exception)
+                self.assertEqual(record["returncode"], 7)
+                self.assertEqual(record["refusal_category"], category)
+                self.assertNotIn(secret, json.dumps(record))
+                self.assertNotIn("refused:", json.dumps(record))
+
     def test_run_dispatch_accepts_signin_without_a_second_lifecycle_owner(self):
         with patch.object(qualify, "cmd_run", return_value=0) as callback:
             result = qualify.main(
