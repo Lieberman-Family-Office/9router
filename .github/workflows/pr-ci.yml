@@ -1,7 +1,5 @@
 name: Pull request CI
 on:
-  push:
-    branches: [sync/upstream-20261211]
   pull_request:
     branches: [master]
 permissions:
