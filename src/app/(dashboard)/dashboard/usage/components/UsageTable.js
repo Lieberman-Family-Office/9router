@@ -245,10 +245,10 @@ export default function UsageTable({
                         </span>
                       </span>
                       <span
-                        title={group.groupKey}
+                        title={group.label || group.groupKey}
                         className={`min-w-0 truncate font-medium transition-colors ${group.summary.pending > 0 ? "text-primary" : ""}`}
                       >
-                        {group.groupKey}
+                        {group.label || group.groupKey}
                       </span>
                     </div>
                   </td>

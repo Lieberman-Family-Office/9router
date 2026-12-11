@@ -1,3 +1,7 @@
+# v0.5.91-lfenergy.24 (candidate)
+
+- Usage stats and history no longer expose client keys in JSON property names. Daily summaries retain separate counts for keys with the same display mask. The usage stream sends only the live dashboard fields.
+
 # v0.5.91-lfenergy.22 (2026-11-17)
 
 ## Changes
