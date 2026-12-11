@@ -1089,6 +1089,7 @@ def start_worker(slot, entry):
     env = {
         **shared_environment(),
         "HOME": str(Path.home()),
+        "NINEROUTER_CLAUDE_NATIVE_TLS": "1",
         "NINEROUTER_HOTSWAP_MANIFEST": str(
             Path(entry["release"]) / "app/hotswap-manifest.json"
         ),
