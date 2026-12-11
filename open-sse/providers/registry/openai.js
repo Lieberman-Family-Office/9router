@@ -30,7 +30,12 @@ export default {
     baseUrl: "https://api.openai.com/v1/chat/completions",
     forceStream: true,
   },
+  transports: [
+    { format: "openai-responses", baseUrl: "https://api.openai.com/v1/responses", thinkingFormat: "openai-responses", modelTargetOnly: true },
+  ],
   models: [
+    // Chat Completions rejects function tools with reasoning on this model.
+    { id: "gpt-6.3-astra", name: "GPT-6.3 Astra", targetFormat: "openai-responses", supportedFormats: ["openai-responses"] },
     { id: "gpt-6.2-astra", name: "GPT-6.2 Astra" },
     { id: "gpt-6.2-sol", name: "GPT-6.2 Sol" },
     { id: "gpt-5.5", name: "GPT-5.5" },
