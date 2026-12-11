@@ -122,7 +122,7 @@ let disabled = false;
 
 /** Non-blocking: true once wreq-js is loaded; otherwise starts loading and returns false. */
 export function isClaudeTlsReady() {
-  if (disabled) return false;
+  if (disabled || process.env.NINEROUTER_CLAUDE_NATIVE_TLS === "1") return false;
   if (wreqModule) return true;
   warmWreq();
   return false;
