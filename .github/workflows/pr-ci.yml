@@ -19,7 +19,7 @@ jobs:
         with:
           node-version: 22
       - run: npm ci --no-audit --no-fund
-      - run: npm install --prefix tests --ignore-scripts --no-audit --no-fund
+      - run: npm exec --yes --package=npm@11.21.3 -- npm install --prefix tests --ignore-scripts --no-audit --no-fund
       - name: Production build
         run: DATA_DIR="$(mktemp -d)" npm run build
       - name: Offline regressions
