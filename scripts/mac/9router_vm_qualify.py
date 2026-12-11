@@ -444,6 +444,7 @@ def stop_devbox(name, invoke=None):
             if re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", value):
                 version = value
         except (OSError, subprocess.SubprocessError, ValueError):
+            # Leave the version unknown so the probe cannot mask the stop failure.
             pass
         text = error.stderr.strip().lower() if isinstance(error.stderr, str) else ""
         error.stop_diagnostic = {
