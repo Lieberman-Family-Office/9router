@@ -2342,7 +2342,20 @@ def reconcile_refusal_fields(error):
     reason = text.removeprefix("refused: reconciliation: ")
     category = "unclassified"
     if text.startswith("refused: qualification scope: "):
-        category = "qualification-scope"
+        category = {
+            "unsafe private directory": "scope-directory",
+            "unsafe private ancestor": "scope-ancestor",
+            "unsafe private file": "scope-file",
+            "qualification installed package differs": "scope-package",
+            "qualification source revision differs": "scope-revision",
+            "qualification runtime bytes differ": "scope-runtime",
+            "qualification proxy identity differs": "scope-proxy",
+            "qualification guest identity or confinement differs": "scope-identity",
+            "qualification socket root differs": "scope-socket",
+            "qualification tarball bytes differ": "scope-tarball",
+        }.get(
+            text.removeprefix("refused: qualification scope: "), "qualification-scope"
+        )
     elif reason != text:
         if reason.startswith("enrollment public readiness failed: "):
             category = "public-readiness"

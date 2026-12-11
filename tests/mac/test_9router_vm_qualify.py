@@ -1440,6 +1440,22 @@ class ContinuousSigninTest(unittest.TestCase):
                 "public-readiness",
             ),
             (f"refused: reconciliation: {secret}", "unclassified"),
+            (
+                "refused: qualification scope: unsafe private directory",
+                "scope-directory",
+            ),
+            (
+                "refused: qualification scope: qualification installed package differs",
+                "scope-package",
+            ),
+            (
+                "refused: qualification scope: qualification source revision differs",
+                "scope-revision",
+            ),
+            (
+                f"refused: qualification scope: unsafe private directory: {secret}",
+                "qualification-scope",
+            ),
         ):
             with self.subTest(category=category):
                 args = qualify.controller_argv(Path("/guest") / secret, "reconcile")
