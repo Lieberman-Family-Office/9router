@@ -4,8 +4,10 @@ import copy
 import importlib.util
 import io
 import json
+import subprocess
 import tarfile
 import unittest
+from argparse import Namespace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -154,6 +156,124 @@ def rebind_measurement(root, record, expected, name, mutation):
         manifest["files"][filename] = qualify.sha256(root / filename)
     write_json(root / "manifest.json", manifest)
     expected["evidence_manifest_sha256"] = qualify.sha256(root / "manifest.json")
+
+
+class CrossReleaseTest(unittest.TestCase):
+    def test_cross_release_export_rejects_substituted_or_omitted_provenance(self):
+        with TemporaryDirectory() as directory:
+            record, expected = fixture(Path(directory))
+            pins = {
+                "package_source_commit": "1" * 40,
+                "package_sha256": record["sha256"],
+                "controller_source_commit": "2" * 40,
+                "original_receipt_sha256": "3" * 64,
+            }
+            expected["release_provenance"] = pins
+            self.assertEqual(
+                qualify.validate_export_identity(
+                    {**record, "release_provenance": pins}, expected
+                )["release_provenance"],
+                pins,
+            )
+            for key in (*pins, None):
+                with self.subTest(key=key):
+                    altered = dict(record)
+                    if key:
+                        altered["release_provenance"] = {
+                            **pins,
+                            key: "0" * len(pins[key]),
+                        }
+                    with self.assertRaises(ValueError):
+                        qualify.validate_export_identity(altered, expected)
+
+    def test_original_archive_and_controller_come_from_independent_git_commits(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            record, _ = fixture(root)
+
+            def git(*args):
+                return subprocess.check_output(
+                    [
+                        "git",
+                        "-c",
+                        "user.name=Fixture",
+                        "-c",
+                        "user.email=fixture@example.invalid",
+                        "-c",
+                        "commit.gpgsign=false",
+                        *args,
+                    ],
+                    cwd=root,
+                    text=True,
+                ).strip()
+
+            git("init", "-q")
+            for path in (*qualify.RUNTIME_SOURCES.values(), "cli/package.json"):
+                target = root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text('{"version":"0.24"}')
+            git("add", "scripts", "src", "cli")
+            git("commit", "-qm", "package")
+            package_commit = git("rev-parse", "HEAD")
+            (root / "cli/package.json").write_text('{"version":"0.25"}')
+            (root / qualify.RUNTIME_SOURCES["controller"]).write_text("controller 25")
+            git("commit", "-qam", "controller")
+            ctrl_commit = git("rev-parse", "HEAD")
+            contents = {
+                "package.json": b'{"version":"0.24"}',
+                "app/hotswap-manifest.json": json.dumps(
+                    {"protocol": 1, "persistenceFingerprint": "fixture-persistence"}
+                ).encode(),
+            }
+            tgz = root / "archive.tgz"
+            with tarfile.open(tgz, "w:gz") as archive:
+                for path, data in contents.items():
+                    item = tarfile.TarInfo("package/" + path)
+                    item.size = len(data)
+                    archive.addfile(item, io.BytesIO(data))
+            import hashlib
+
+            def digest(data):
+                return hashlib.sha256(data).hexdigest()
+
+            prior = root / "prior.json"
+            record.update(
+                result="pass",
+                source_commit=package_commit,
+                source_patch_sha256=digest(b""),
+                sha256=qualify.sha256(tgz),
+                manifest_sha256=digest(contents["app/hotswap-manifest.json"]),
+                package_files={k: digest(v) for k, v in contents.items()},
+            )
+            write_json(prior, record)
+            pins = dict(
+                package_sha256=record["sha256"],
+                package_source_commit=package_commit,
+                controller_source_commit=ctrl_commit,
+                original_receipt_sha256=qualify.sha256(prior),
+            )
+
+            def verify(**overrides):
+                return qualify.verify_cross_release(
+                    root, tgz, prior, {**pins, **overrides}
+                )
+
+            self.assertEqual(verify()["controller"], digest(b"controller 25"))
+            for key, value in (
+                ("package_source_commit", ctrl_commit),
+                ("controller_source_commit", package_commit),
+                ("original_receipt_sha256", "0" * 64),
+                ("package_sha256", "0" * 64),
+            ):
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    verify(**{key: value})
+            for key, value in (
+                ("result", "fail"),
+                ("package_files", {"package.json": digest(contents["package.json"])}),
+            ):
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    write_json(prior, {**record, key: value})
+                    verify(original_receipt_sha256=qualify.sha256(prior))
 
 
 class DispatchTest(unittest.TestCase):
@@ -809,9 +929,7 @@ class RuntimeBindingTest(unittest.TestCase):
                 patch.object(qualify, "package_preflight", return_value="a" * 64),
             ):
                 command.return_value.stdout = b"fixture qualification patch"
-                staged = qualify.host_stage(
-                    tarball, unittest.mock.Mock(source_file=[]), stage
-                )
+                staged = qualify.host_stage(tarball, Namespace(source_file=[]), stage)
             self.assertEqual(
                 staged["source_runtime_sha256"], qualify.source_runtime_hashes(source)
             )
