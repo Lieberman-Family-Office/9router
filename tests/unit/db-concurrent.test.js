@@ -5,6 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 
+// saveRequestUsage drops an identical entry saved in the same millisecond as a
+// duplicate write (0d216689). Parallel *distinct* requests get distinct timestamps.
+const BASE_TS = Date.now();
+const tsFor = (i) => new Date(BASE_TS - i).toISOString();
+
 const originalDataDir = process.env.DATA_DIR;
 let tempDir;
 let db;
@@ -23,19 +28,15 @@ afterAll(() => {
   else process.env.DATA_DIR = originalDataDir;
 });
 
-// saveRequestUsage deliberately drops a write identical to an existing row (same
-// timestamp, provider, model, connectionId, apiKey, prompt+completion tokens) — see
-// 0d216689 "deduplicate identical usage writes". Parallel test writes therefore vary a
-// dedupe-key field (completion tokens or connectionId) so each is a DISTINCT request;
-// the dedupe itself is locked by its own test below.
 describe("DB Concurrency — atomic safety", () => {
-  it("100 parallel distinct saveRequestUsage → no count loss", async () => {
+  it("100 parallel saveRequestUsage → no count loss", async () => {
     const N = 100;
     const promises = [];
     for (let i = 0; i < N; i++) {
       promises.push(db.saveRequestUsage({
+        timestamp: tsFor(i),
         provider: "openai", model: "gpt-4", connectionId: "c1",
-        tokens: { prompt_tokens: 10, completion_tokens: 5 + i },
+        tokens: { prompt_tokens: 10, completion_tokens: 5 },
         endpoint: "/v1/chat", status: "ok",
       }));
     }
@@ -75,7 +76,8 @@ describe("DB Concurrency — atomic safety", () => {
     const ops = [];
     for (let i = 0; i < 50; i++) {
       ops.push(db.saveRequestUsage({
-        provider: "anthropic", model: `m-${i % 3}`, connectionId: `c2-${i}`,
+        timestamp: tsFor(1000 + i),
+        provider: "anthropic", model: `m-${i % 3}`, connectionId: "c2",
         tokens: { prompt_tokens: 20 }, status: "ok",
       }));
       ops.push(db.setModelAlias(`a-${i}`, `target-${i}`));
@@ -159,7 +161,8 @@ describe("DB Concurrency — atomic safety", () => {
     const promises = [];
     for (let i = 0; i < N; i++) {
       promises.push(db.saveRequestUsage({
-        provider: "google", model: "gemini-pro", connectionId: `cG-${i}`,
+        timestamp: tsFor(2000 + i),
+        provider: "google", model: "gemini-pro", connectionId: "cG",
         tokens: { prompt_tokens: 100, completion_tokens: 50 },
         status: "ok",
       }));
@@ -174,14 +177,15 @@ describe("DB Concurrency — atomic safety", () => {
     expect(g.completionTokens).toBe(N * 50);
   });
 
-  it("identical usage writes (same timestamp + key fields) are deduplicated to one row", async () => {
+  it("records identical parallel writes only once in history and aggregate stats", async () => {
     const entry = () => ({
-      provider: "dedupe-prov", model: "m", connectionId: "cD",
-      timestamp: "2026-01-01T00:00:00.000Z",
+      timestamp: tsFor(3000), provider: "mistral", model: "dup-model", connectionId: "cD",
       tokens: { prompt_tokens: 7, completion_tokens: 3 }, status: "ok",
     });
     await Promise.all(Array.from({ length: 10 }, () => db.saveRequestUsage(entry())));
-    const hist = await db.getUsageHistory({ provider: "dedupe-prov" });
-    expect(hist.length).toBe(1);
+
+    expect(await db.getUsageHistory({ provider: "mistral" })).toHaveLength(1);
+    const stats = await db.getUsageStats("24h");
+    expect(stats.byProvider.mistral.requests).toBe(1);
   });
 });

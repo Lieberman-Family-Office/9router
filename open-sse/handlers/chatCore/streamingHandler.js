@@ -40,7 +40,8 @@ function buildTransformStream({ provider, sourceFormat, targetFormat, userAgent,
     return createSSETransformStreamWithLogger(targetFormat, sourceFormat, provider, reqLogger, toolNameMap, model, connectionId, body, onStreamComplete, apiKey, customToolNames, asyncToolNames, credentials);
   }
 
-  return createPassthroughStreamWithLogger(provider, reqLogger, model, connectionId, body, onStreamComplete, apiKey, sourceFormat === FORMATS.CLAUDE ? toolNameMap : null);
+  // Without translation, restore caller tool names on the passthrough path.
+  return createPassthroughStreamWithLogger(provider, reqLogger, model, connectionId, body, onStreamComplete, apiKey, toolNameMap);
 }
 
 /**
@@ -62,7 +63,13 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
   // and clamped so untrusted upstream text never reaches the client verbatim
   // (the UI may render error.message as HTML).
   const upstreamContentType = (providerResponse.headers.get('content-type') || '').toLowerCase();
-  if (upstreamContentType && !upstreamContentType.includes('text/event-stream') && !upstreamContentType.includes('application/json')) {
+  // Ollama's native streaming protocol is NDJSON, not SSE (verified live:
+  // ollama.com/api/chat HTTP 200 application/x-ndjson with healthy token
+  // chunks). Only exempt ollama-family providers — other upstreams returning
+  // ndjson are still an anomaly and stay blocked like HTML error pages.
+  const isOllamaNdjson = upstreamContentType.includes('application/x-ndjson')
+    && PROVIDERS[provider]?.format === FORMATS.OLLAMA;
+  if (upstreamContentType && !isOllamaNdjson && !upstreamContentType.includes('text/event-stream') && !upstreamContentType.includes('application/json')) {
     const bodyText = await providerResponse.text().catch(() => '');
     const titleMatch = bodyText.match(/<title>([^<]+)<\/title>/i);
     const sanitizedTitle = (titleMatch?.[1] || '').replace(/<[^>]*>/g, '').replace(/[\r\n]+/g, ' ').trim().slice(0, 160);

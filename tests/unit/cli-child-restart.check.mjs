@@ -17,6 +17,7 @@ vm.runInNewContext(source.slice(source.indexOf("function startServer(")) + "\nst
   spawn: () => { const child = new EventEmitter(); children.push(child); return child; },
   setTimeout: (callback, delay) => timers.push({ callback, delay }),
   buildEnvWithRuntime: () => ({}),
+  createSpinner: () => ({ start() {}, stop() {} }),
   getDisplayHost: () => "127.0.0.1",
   waitServerReady: () => new Promise(() => {}),
   host: "127.0.0.1", DEFAULT_HOST: "0.0.0.0", port: 20128,

@@ -15,7 +15,7 @@ vi.mock("@/lib/localDb", () => ({
   updateProviderConnection: mocks.updateProviderConnection,
 }));
 vi.mock("@/lib/network/connectionProxy", () => ({ resolveConnectionProxyConfig: vi.fn(async () => ({})), pickProxyPoolId: vi.fn() }));
-vi.mock("@/shared/constants/providers.js", () => ({ FREE_PROVIDERS: {}, resolveProviderId: (p) => p }));
+vi.mock("@/shared/constants/providers.js", () => ({ AI_PROVIDERS: {}, FREE_PROVIDERS: {}, resolveProviderId: (p) => p }));
 vi.mock("@/sse/utils/logger.js", () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }));
 vi.mock("open-sse/index.js", () => ({}));
 vi.mock("@/sse/services/model.js", () => ({ getModelInfo: async () => ({ provider: "openai", model: "gpt-x" }), getComboModels: async () => null }));
@@ -54,16 +54,16 @@ describe("checkFallbackError classification", () => {
 
   it("account-level 400s still fail over", () => {
     expect(checkFallbackError(400, "Your credit balance is too low to access the Anthropic API."))
-      .toEqual({ shouldFallback: true, cooldownMs: 120000 });
+      .toEqual({ shouldFallback: true, cooldownMs: 120000, modelScoped: false });
     expect(checkFallbackError(400, "API key not valid. Please pass a valid API key."))
-      .toEqual({ shouldFallback: true, cooldownMs: 120000 });
+      .toEqual({ shouldFallback: true, cooldownMs: 120000, modelScoped: false });
   });
 
   it("existing classifications are unchanged", () => {
     expect(checkFallbackError(429, "slow down", 0)).toEqual({ shouldFallback: true, cooldownMs: 2000, newBackoffLevel: 1 });
     expect(checkFallbackError(500, "Internal server error")).toEqual({ shouldFallback: true, cooldownMs: 30000 });
     expect(checkFallbackError(503, "upstream down")).toEqual({ shouldFallback: true, cooldownMs: 30000 });
-    expect(checkFallbackError(400, "Improperly formed request.")).toEqual({ shouldFallback: true, cooldownMs: 120000 });
+    expect(checkFallbackError(400, "Improperly formed request.")).toEqual({ shouldFallback: true, cooldownMs: 120000, modelScoped: false });
     expect(checkFallbackError(400, "Rate limit reached", 0)).toEqual({ shouldFallback: true, cooldownMs: 2000, newBackoffLevel: 1 });
     expect(checkFallbackError(401, "Unauthorized")).toEqual({ shouldFallback: true, cooldownMs: 120000 });
   });
