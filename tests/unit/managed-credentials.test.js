@@ -45,7 +45,7 @@ afterEach(() => {
   for (const key of ['DATA_DIR', 'NINEROUTER_MANAGED_WORKER', 'NINEROUTER_HOTSWAP_MANIFEST', 'NINEROUTER_HOTSWAP_ENROLLED_MANIFEST', 'NINEROUTER_HOTSWAP_REFRESH_DB']) {
     if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
   }
-  vi.unstubAllGlobals();
+  vi.doUnmock('undici');
 });
 
 const oauth = generation => ({ accessToken: `fake-oauth-${generation}`, refreshToken: `fake-rotate-${generation}`,
@@ -125,7 +125,7 @@ describe('managed family generation persistence', () => {
     const issuer = vi.fn(async url => ({ ok: true, json: async () => String(url).includes('copilot')
       ? { token: 'fake-copilot', expires_at: 1900000000 }
       : { access_token: 'fake-oauth', refresh_token: 'fake-rotated', expires_in: 3600 } }));
-    vi.stubGlobal('fetch', issuer);
+    vi.doMock('undici', async () => ({ ...await vi.importActual('undici'), fetch: issuer }));
     const { refreshGitHubAndCopilotTokens, updateProviderCredentials } = await import('@/sse/services/tokenRefresh.js');
     const result = await refreshGitHubAndCopilotTokens({ refreshToken: 'fake-old' });
     expect(result.refreshGenerations).toEqual({ oauth: 5, copilot: 6 });
@@ -138,7 +138,7 @@ describe('managed family generation persistence', () => {
       expiresAt: '2030-01-01T00:00:00.000Z', providerSpecificData: { copilotToken: 'fake-expired', copilotTokenExpiresAt: 1 } },
       { oauth: 1, copilot: 2 });
     const issuer = vi.fn(async () => ({ ok: true, json: async () => ({ token: 'fake-new-copilot', expires_at: 1900000000 }) }));
-    vi.stubGlobal('fetch', issuer);
+    vi.doMock('undici', async () => ({ ...await vi.importActual('undici'), fetch: issuer }));
     const { checkAndRefreshToken } = await import('@/sse/services/tokenRefresh.js');
     const result = await checkAndRefreshToken('github', { connectionId: 'fake-id', accessToken: 'fake-stale', refreshToken: 'fake-stale-refresh' });
     expect(issuer).toHaveBeenCalledTimes(1);

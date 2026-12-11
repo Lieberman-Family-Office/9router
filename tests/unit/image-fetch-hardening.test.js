@@ -2,7 +2,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // Mock DNS lookup so we control which host resolves to what IP.
 const lookupMock = vi.fn();
-vi.mock("node:dns/promises", () => ({ lookup: (...a) => lookupMock(...a) }));
+// image.js resolves with { all: true } (DNS pinning, c7d07448), which returns an array;
+// a bare record made every lookup fail, so private-IP cases passed for the wrong reason.
+vi.mock("node:dns/promises", () => ({
+  lookup: async (host, opts) => {
+    const record = await lookupMock(host, opts);
+    return opts?.all ? [record] : record;
+  },
+}));
 
 import { fetchImageAsBase64 } from "../../open-sse/translator/concerns/image.js";
 
@@ -18,21 +25,18 @@ function mockFetchOnce(bytes, ok = true) {
       };
     },
   };
-  globalThis.fetch = vi.fn(async () => ({ ok, body }));
+  vi.stubGlobal("fetch", vi.fn(async () => ({ ok, body })));
 }
 
-// resolvePinnedIps calls lookup(host, { all: true }), which returns an ARRAY of records.
-// A bare { address } object has no .length, so every "allowed" case used to fall through
-// to a real network request (example.com), which fails offline.
 beforeEach(() => {
   lookupMock.mockReset();
-  lookupMock.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]); // public by default
-  // Default: any request that gets past the guards succeeds with a real PNG. So every
-  // rejection test passes only because a guard refused — never because the network failed.
+  lookupMock.mockResolvedValue({ address: "93.184.216.34", family: 4 }); // public by default
   mockFetchOnce(PNG);
 });
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+// The SSRF cases mock a fetch that would succeed, so a null result can only come from
+// the guard, and assert the request is never sent.
 describe("fetchImageAsBase64 hardening", () => {
   it("rejects non-http url", async () => {
     expect(await fetchImageAsBase64("ftp://x/y.png")).toBeNull();
@@ -40,13 +44,17 @@ describe("fetchImageAsBase64 hardening", () => {
   });
 
   it("SSRF: rejects private IP (10.x)", async () => {
-    lookupMock.mockResolvedValue([{ address: "10.0.0.5", family: 4 }]);
+    lookupMock.mockResolvedValue({ address: "10.0.0.5" });
+    mockFetchOnce(PNG);
     expect(await fetchImageAsBase64("http://internal.example/x.png")).toBeNull();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("SSRF: rejects cloud metadata 169.254.169.254", async () => {
-    lookupMock.mockResolvedValue([{ address: "169.254.169.254", family: 4 }]);
+    lookupMock.mockResolvedValue({ address: "169.254.169.254" });
+    mockFetchOnce(PNG);
     expect(await fetchImageAsBase64("http://metadata/x.png")).toBeNull();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("SSRF: rejects blocked hostname localhost", async () => {
@@ -54,8 +62,10 @@ describe("fetchImageAsBase64 hardening", () => {
   });
 
   it("SSRF: rejects IPv6 loopback", async () => {
-    lookupMock.mockResolvedValue([{ address: "::1", family: 6 }]);
+    lookupMock.mockResolvedValue({ address: "::1" });
+    mockFetchOnce(PNG);
     expect(await fetchImageAsBase64("http://x/y.png")).toBeNull();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("accepts valid PNG from public host", async () => {

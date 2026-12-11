@@ -51,16 +51,23 @@ export async function getPricing() {
 export async function getPricingForModel(provider, model) {
   if (!model) return null;
   const userPricing = await getUserPricing();
-  if (provider && userPricing[provider]?.[model]) return userPricing[provider][model];
-  const { getPricingForModel: resolveConst } = await import("open-sse/providers/pricing.js");
-  const exact = resolveConst(provider, model);
+  const resolve = async (id) => {
+    if (provider && userPricing[provider]?.[id]) return userPricing[provider][id];
+    const { getPricingForModel: resolveConst, PROVIDER_PRICING, isFreeModel } = await import("open-sse/providers/pricing.js");
+    if (provider && PROVIDER_PRICING[provider]?.[id]) return PROVIDER_PRICING[provider][id];
+    if (!isFreeModel(id)) {
+      const { getCatalogPricing } = await import("open-sse/providers/catalogOverride.js");
+      const synced = getCatalogPricing(provider, id);
+      if (synced) return synced;
+    }
+    return resolveConst(provider, id);
+  };
+  const exact = await resolve(model);
   if (exact) return exact;
-  // Usage is logged with the effort label ("gpt-6-astra(max)"); price is per base model.
+  // Effort-labelled usage falls back to the base model's price.
   const { stripThinkingSuffix } = await import("open-sse/translator/concerns/thinkingUnified.js");
   const base = stripThinkingSuffix(model);
-  if (base === model) return null;
-  if (provider && userPricing[provider]?.[base]) return userPricing[provider][base];
-  return resolveConst(provider, base);
+  return base === model ? null : resolve(base);
 }
 
 // Atomic merge inside transaction (per-provider read-modify-write)

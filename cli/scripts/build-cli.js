@@ -168,6 +168,37 @@ function copyResponsesWsArtifacts(source, destination) {
   fs.copyFileSync(path.join(source, "src/lib/db/managed.cjs"), registryDest);
 }
 
+const DEEPSEEK_POW_FILES = ["deepseek-pow-worker.mjs", "deepseek-pow-hash.js"];
+
+// The PoW worker runs in a worker_threads Worker and resolves its relative
+// import from the filesystem, so neither Next bundling nor standalone file
+// tracing follows it: tracing ships the worker but drops deepseek-pow-hash.js
+// (9router issue 5460). Copy both explicitly instead of relying on tracing.
+function copyDeepSeekPowFiles(appDir, cliAppDir) {
+  const srcDir = path.join(appDir, "open-sse/lib");
+  const destDir = path.join(cliAppDir, "open-sse/lib");
+  for (const file of DEEPSEEK_POW_FILES) {
+    const src = path.join(srcDir, file);
+    if (!fs.existsSync(src)) {
+      throw new Error(`DeepSeek PoW source file not found: ${src}`);
+    }
+    fs.mkdirSync(destDir, { recursive: true });
+    fs.copyFileSync(src, path.join(destDir, file));
+  }
+}
+
+function assertDeepSeekPowFiles(cliAppDir) {
+  const missing = DEEPSEEK_POW_FILES
+    .map((file) => path.join(cliAppDir, "open-sse/lib", file))
+    .filter((filePath) => !fs.existsSync(filePath));
+  if (missing.length > 0) {
+    throw new Error(
+      `Required DeepSeek PoW worker file${missing.length === 1 ? " is" : "s are"} missing:\n` +
+      missing.join("\n"),
+    );
+  }
+}
+
 async function buildCliPackage() {
   // Match the package engine requirement before creating any build artifacts.
   const [major, minor] = process.versions.node.split('.').map(Number);
@@ -252,11 +283,17 @@ async function buildCliPackage() {
   copyResponsesWsArtifacts(appDir, cliAppDir);
   console.log("✅ Copied handlers/responsesWs\n");
 
-  // Step 3b: Ensure sql.js (pure JS fallback) bundled in app/cli/app/node_modules.
+  // Step 3b: DeepSeek PoW worker + its hash dependency (runtime-loaded, not traced).
+  console.log("3️⃣ b Copying DeepSeek PoW worker files...");
+  copyDeepSeekPowFiles(appDir, cliAppDir);
+  assertDeepSeekPowFiles(cliAppDir);
+  console.log("✅ Copied DeepSeek PoW worker files\n");
+
+  // Step 3c: Ensure sql.js (pure JS fallback) bundled in app/cli/app/node_modules.
   // Strip better-sqlite3 (native) — it lives in ~/.9router/runtime to avoid
   // Windows EBUSY during global CLI updates. node:sqlite (Node ≥22.5) is also
   // available as a no-install middle tier.
-  console.log("3️⃣ b Configuring SQLite drivers...");
+  console.log("3️⃣ c Configuring SQLite drivers...");
   function ensureModuleInBundle(pkg) {
     const dest = path.join(cliAppDir, "node_modules", pkg);
     if (fs.existsSync(dest)) {
@@ -377,7 +414,9 @@ async function buildCliPackage() {
 
 module.exports = {
   emitCompatibilityManifest,
+  assertDeepSeekPowFiles,
   assertRequiredApiArtifacts,
+  copyDeepSeekPowFiles,
   copyStandaloneBuild,
   copyResponsesWsArtifacts,
   mergeServerArtifacts,

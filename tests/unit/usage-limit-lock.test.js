@@ -19,7 +19,7 @@ vi.mock("@/lib/localDb", () => ({
   updateProviderConnection: mocks.updateProviderConnection,
 }));
 vi.mock("@/lib/network/connectionProxy", () => ({ resolveConnectionProxyConfig: vi.fn(async () => ({})), pickProxyPoolId: vi.fn() }));
-vi.mock("@/shared/constants/providers.js", () => ({ FREE_PROVIDERS: {}, resolveProviderId: (p) => p }));
+vi.mock("@/shared/constants/providers.js", () => ({ AI_PROVIDERS: {}, FREE_PROVIDERS: {}, resolveProviderId: (p) => p }));
 vi.mock("@/sse/utils/logger.js", () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }));
 vi.mock("open-sse/index.js", () => ({}));
 vi.mock("@/sse/services/model.js", () => ({ getModelInfo: async () => ({ provider: "openai", model: "gpt-x" }), getComboModels: async () => null }));
@@ -54,7 +54,7 @@ describe("usage-limit errors: short lock, fail over", () => {
   it("the retired USAGE_LIMIT_LOCK_12H env var has no effect", () => {
     vi.stubEnv("USAGE_LIMIT_LOCK_12H", "true");
     try {
-      expect(checkFallbackError(400, USAGE)).toEqual({ shouldFallback: true, cooldownMs: T30 });
+      expect(checkFallbackError(400, USAGE)).toEqual({ shouldFallback: true, cooldownMs: T30, modelScoped: false });
       expect(checkFallbackError(429, USER_KEY, 0).cooldownMs).toBeLessThan(HOUR);
     } finally {
       vi.unstubAllEnvs();
@@ -68,8 +68,8 @@ describe("usage-limit errors: short lock, fail over", () => {
   });
 
   it("a 400/422 'usage limit' gets the 30 s transient lock and fails over, not terminal-400", () => {
-    expect(checkFallbackError(400, USAGE)).toEqual({ shouldFallback: true, cooldownMs: T30 });
-    expect(checkFallbackError(422, USAGE)).toEqual({ shouldFallback: true, cooldownMs: T30 });
+    expect(checkFallbackError(400, USAGE)).toEqual({ shouldFallback: true, cooldownMs: T30, modelScoped: false });
+    expect(checkFallbackError(422, USAGE)).toEqual({ shouldFallback: true, cooldownMs: T30, modelScoped: false });
   });
 
   it("a 429 'usage limit' keeps the 429 backoff", () => {

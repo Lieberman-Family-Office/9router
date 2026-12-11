@@ -1,0 +1,34 @@
+name: Pull request CI
+on:
+  pull_request:
+    branches: [master]
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: Production build and offline regressions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      NEXT_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm exec --yes --package=npm@11.21.3 -- npm install --prefix tests --ignore-scripts --no-audit --no-fund
+      - name: Production build
+        run: DATA_DIR="$(mktemp -d)" npm run build
+      - name: Offline regressions
+        shell: sudo --preserve-env=PATH unshare --net -- setpriv --reuid=runner --regid=runner --init-groups -- bash -e {0}
+        run: |
+          export DATA_DIR="$(mktemp -d)"
+          node tests/__baseline__/verify-providers.mjs
+          node tests/__baseline__/verify-alias.mjs
+          node tests/__baseline__/verify-oauth-urls.mjs
+          node tests/unit/cli-child-restart.check.mjs
+          cd tests
+          node_modules/.bin/vitest run unit/capabilities.test.js unit/gpt-6-context-window.test.js unit/account-fallback-4xx.test.js unit/combo-request-scoped-fallback.test.js unit/managed-credentials.test.js

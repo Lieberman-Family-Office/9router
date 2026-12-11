@@ -7,6 +7,11 @@ import {
   default as WindsurfExecutor,
 } from "open-sse/executors/windsurf.js";
 import { PROVIDERS } from "open-sse/config/providers.js";
+import windsurfRegistry from "open-sse/providers/registry/windsurf.js";
+
+// Default chat endpoint (registry entry, executor fallback and the default apiServerUrl).
+// server.self-serve.windsurf.com is only the auth1_ (Devin) token host.
+const WS_CHAT_URL = "https://server.codeium.com/exa.language_server_pb.LanguageServerService/GetChatMessage";
 
 // ─── Protobuf helpers for building expected wire bytes in tests ──────────────
 
@@ -160,18 +165,11 @@ describe("decodeCompletionChunk", () => {
   });
 });
 
-// Windsurf is deliberately hidden from the provider registry (registry/index.js:
-// "Temporarily hidden — no tool calling support"), so PROVIDERS.windsurf is absent and
-// the executor falls back to its own Codeium chat URL. The registry file keeps the same
-// URL for when it is re-enabled. No commit ever pointed chat at server.self-serve.windsurf.com
-// (that host is only auth1ApiServerUrl, for the Devin auth chain).
-const WS_CHAT_URL = "https://server.codeium.com/exa.language_server_pb.LanguageServerService/GetChatMessage";
-
 describe("WindsurfExecutor class", () => {
-  it("constructor falls back to the Codeium chat endpoint while windsurf is hidden", () => {
+  it("constructor falls back to the built-in chat endpoint while windsurf is hidden", () => {
     const ex = new WindsurfExecutor();
     expect(ex.provider).toBe("windsurf");
-    expect(PROVIDERS.windsurf).toBeUndefined();
+    expect(ex.config).toBeDefined();
     expect(ex.config.baseUrl).toBe(WS_CHAT_URL);
     expect(typeof ex.execute).toBe("function");
   });
@@ -197,8 +195,10 @@ describe("WindsurfExecutor class", () => {
     expect(ex.buildUrl()).toBe(WS_CHAT_URL);
   });
 
-  it("hidden registry entry keeps the same chat endpoint (in sync for re-enable)", async () => {
-    const { default: windsurfRegistry } = await import("open-sse/providers/registry/windsurf.js");
+  // 8e04fe17 hid windsurf from the registry index (no tool calling), so PROVIDERS has no
+  // entry; the registry file and the executor fallback must still agree.
+  it("registry entry and executor fallback use the same chat endpoint (registry in sync)", () => {
+    expect(PROVIDERS.windsurf).toBeUndefined();
     expect(windsurfRegistry.transport.baseUrl).toBe(WS_CHAT_URL);
   });
 });
