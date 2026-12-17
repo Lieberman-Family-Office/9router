@@ -146,6 +146,47 @@ describe('managed family generation persistence', () => {
       } finally { clock.mockRestore(); }
     });
   }
+  it.each(['codex', 'gemini-cli', 'kiro', 'kiro-v1'])('renews %s model discovery twice without expiry drift', async route => {
+    const provider = route === 'kiro-v1' ? 'kiro' : route;
+    const initial = { accessToken: 'fake-old', refreshToken: 'fake-same', providerSpecificData: { profileArn: 'fake-profile' } };
+    db.prepare('UPDATE providerConnections SET provider=?,data=?').run(provider, JSON.stringify(initial));
+    let now = Date.now(), grants = 0, catalogs = 0;
+    const transport = async (url, options) => {
+      if (/\/(token|refreshToken)$/.test(url)) {
+        const access = `fake-renewed-${++grants}`;
+        return Response.json(provider === 'kiro' ? { accessToken: access, expiresIn: 3600 } : { access_token: access, expires_in: 3600 });
+      }
+      // /v1/models also discovers unrelated free providers. Do not count them as Kiro retries.
+      if (route === 'kiro-v1' && new URL(url).pathname !== '/ListAvailableModels') return Response.json({ data: [] });
+      if (++catalogs % 2) return new Response(null, { status: provider === 'gemini-cli' ? 403 : 401 });
+      expect(options.headers.Authorization === `Bearer fake-renewed-${grants}`).toBe(true);
+      return Response.json({ models: [{ id: 'fixture-model' }] });
+    };
+    vi.doMock('undici', async () => ({ ...await vi.importActual('undici'), fetch: transport }));
+    const { GET } = await import('@/app/api/providers/[id]/models/route.js');
+    const store = managed.openRefreshStore(process.env.NINEROUTER_HOTSWAP_REFRESH_DB);
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now++);
+    try {
+      for (const generation of [5, 6]) {
+        if (route === 'kiro-v1') {
+          const { buildModelsList } = await import('@/app/api/v1/models/route.js');
+          const models = await buildModelsList(['llm']);
+          expect(models.some(m => m.id.endsWith('/fixture-model'))).toBe(true);
+        } else {
+          const response = await GET(null, { params: Promise.resolve({ id: 'fake-id' }) });
+          const body = await response.json();
+          expect(body.warning).toBeUndefined();
+          expect(body.models.some(m => m.id === 'fixture-model')).toBe(true);
+        }
+        const saved = JSON.parse(db.prepare('SELECT data FROM providerConnections').get().data);
+        const flight = store.prepare("SELECT result FROM refresh_flights WHERE state='done' AND generation=?").get(generation);
+        expect(saved.refreshGenerations.oauth).toBe(generation);
+        expect(saved.expiresAt).toBe(JSON.parse(flight.result).expiresAt);
+        now = Date.parse(saved.expiresAt) + 1;
+      }
+      expect([grants, catalogs]).toEqual([2, 4]);
+    } finally { clock.mockRestore(); store.close(); }
+  });
   it('refuses stale or uncommitted claims before contacting the issuer again', async () => {
     const { dedupRefresh, withRefreshAccount } = await import('../../open-sse/services/tokenRefresh/dedup.js');
     const { updateProviderConnection } = await import('@/lib/db/repos/connectionsRepo.js');

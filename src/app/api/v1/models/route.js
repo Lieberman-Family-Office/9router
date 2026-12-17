@@ -107,11 +107,13 @@ const LIVE_MODEL_RESOLVERS = {
     }
   },
   kiro: async (conn) => {
-    const result = await resolveKiroModels({
-      accessToken: conn.accessToken,
-      refreshToken: conn.refreshToken,
-      providerSpecificData: conn.providerSpecificData || {}
-    }, { log: console });
+    const result = await resolveKiroModels({ ...conn }, {
+      log: console,
+      onCredentialsRefreshed: refreshed => updateProviderCredentials(conn.id, {
+        ...refreshed,
+        existingProviderSpecificData: conn.providerSpecificData || {},
+      }),
+    });
     return result?.models?.length ? { models: result.models } : null;
   },
   qoder: async (conn) => resolveQoderLiveModels(conn, "qoder"),
