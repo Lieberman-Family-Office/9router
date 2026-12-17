@@ -21,7 +21,7 @@
 
 import { v4 as uuidv4 } from "uuid";
 import { createHash } from "crypto";
-import { refreshKiroToken } from "./tokenRefresh.js";
+import { refreshTokenByProvider } from "./tokenRefresh.js";
 import { buildKiroIdentityHeaders } from "../shared/kiroIdentity.js";
 
 const DEFAULT_REGION = "us-east-1";
@@ -246,11 +246,7 @@ export async function resolveKiroModels(credentials, options = {}) {
   } catch (err) {
     if (err && err.status === 401 && credentials.refreshToken) {
       options.log?.info?.("KIRO_MODELS", "Got 401 from Kiro; refreshing token");
-      const refreshed = await refreshKiroToken(
-        credentials.refreshToken,
-        credentials.providerSpecificData,
-        options.log
-      );
+      const refreshed = await refreshTokenByProvider("kiro", credentials, options.log);
       if (refreshed?.accessToken) {
         const next = { ...credentials, ...refreshed };
         if (typeof options.onCredentialsRefreshed === "function") {
