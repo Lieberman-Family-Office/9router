@@ -125,7 +125,7 @@ export async function getModelInfoCore(modelStr, aliasesOrGetter) {
 // Config-driven prefix → provider inference (first match wins, fallback "openai").
 const MODEL_PREFIX_PROVIDERS = [
   // Codex CLI sends this bare virtual model for auto-review - keep it on OAuth Codex (#1398).
-  [/^codex-auto-review$/, "codex"],
+  [/^codex-auto-review(?:-fast)?(?:\([^()]+\))?$/, "codex"],
   // Codex-only GPT model slugs: present in backend-api/codex/models but not on the
   // OpenAI API.  Without these rules a bare model id (e.g. "gpt-5.6-terra" from the
   // Codex CLI /model picker) resolves to provider "openai", which 404s for users that

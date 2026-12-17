@@ -5,6 +5,7 @@ import { AI_MODELS } from "@/shared/constants/config";
 import { getProviderAlias, ALIAS_TO_ID } from "@/shared/constants/providers";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { isRemovedModel } from "open-sse/providers/models/schema.js";
+import { getModelMeta } from "open-sse/config/providerModels.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 
 // GET /api/models - Get models with aliases
@@ -17,7 +18,7 @@ export async function GET() {
       .filter((m) => {
         const alias = getProviderAlias(m.provider) || m.provider;
         const list = disabled[alias] || disabled[m.provider] || [];
-        return !list.includes(m.model);
+        return !list.includes(m.model) && !(alias === "cx" && list.includes(getModelMeta("cx", m.model)?.fastBaseId));
       })
       .map((m) => {
         const fullModel = `${m.provider}/${m.model}`;

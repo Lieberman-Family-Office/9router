@@ -41,7 +41,7 @@
 import { matchPattern } from "./pricing.js";
 import { looksLikeVisionModel } from "./visionPatterns.js";
 import { supportsCodexFastMode } from "./codexChatGptModels.js";
-import { getModelServiceTier, getModelUpstreamId, splitCodexEffortSuffix } from "../config/providerModels.js";
+import { getModelMeta, getModelServiceTier, getModelUpstreamId, splitCodexEffortSuffix } from "../config/providerModels.js";
 
 /**
  * Safe floor — every resolved result is merged over this so consumers
@@ -957,7 +957,8 @@ export function getCapabilitiesForModel(provider, model, catalogProvider = provi
     if (getModelServiceTier("cx", model) === "ultrafast") {
       model = splitCodexEffortSuffix(getModelUpstreamId("cx", model).replace(/\([^()]+\)\s*$/, "")).model;
     } else if (supportsCodexFastMode(model)) {
-      return { ...resolveCapabilities(provider, model, catalogProvider), supportsFastMode: true };
+      const base = getModelMeta("cx", model)?.fastBaseId || model;
+      return { ...resolveCapabilities(provider, base, catalogProvider), supportsFastMode: true };
     }
   }
   return resolveCapabilities(provider, model, catalogProvider);

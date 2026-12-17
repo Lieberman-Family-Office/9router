@@ -22,7 +22,11 @@ describe("Codex fast tier and capacity handling", () => {
     "gpt-5.6-luna", "gpt-5.5", "codex-auto-review", "gpt-6.2-astra-review", "gpt-6-sol[1m]",
   ])("advertises Fast for %s without changing its ChatGPT target", model => {
     expect(resolveCodexChatGptModel(model).remappedFrom).toBeNull();
+    const fast = `${model}-fast`;
+    expect(getModelServiceTier("cx", `${fast}(high)`)).toBe("priority");
+    expect(getModelUpstreamId("cx", `${fast}-high`)).toBe(`${getModelUpstreamId("cx", model)}-high`);
     expect(getCapabilitiesForModel("cx", model).supportsFastMode).toBe(true);
+    expect(getCapabilitiesForModel("cx", `${fast}(high)`)).toEqual(getCapabilitiesForModel("cx", model));
     const executor = new CodexExecutor();
     for (const service_tier of ["fast", "priority"]) {
       const body = executor.transformRequest(model, { model, input: "hi", service_tier }, true, {});

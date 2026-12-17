@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { getModelServiceTier, getModelUpstreamId, splitCodexEffortSuffix } from "open-sse/config/providerModels.js";
+import { getModelMeta, getModelServiceTier, getModelUpstreamId, splitCodexEffortSuffix } from "open-sse/config/providerModels.js";
 import { getProviderConnections, getProviderConnectionById, validateApiKey, updateProviderConnection, getSettings, getProxyPools } from "@/lib/localDb";
 import { resolveConnectionProxyConfig, pickProxyPoolId } from "@/lib/network/connectionProxy";
 import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil, MODEL_LOCK_PREFIX, MODEL_LOCK_ALL } from "open-sse/services/accountFallback.js";
@@ -121,6 +121,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds, model, 
     : (excludeConnectionIds ? new Set([excludeConnectionIds]) : new Set());
   const preferredConnectionId = options?.preferredConnectionId || null;
   const requestedModel = options?.requestedModel || model;
+  const fastBase = providerId === "codex" && getModelMeta("cx", model)?.fastBaseId;
   const allowlistModel = ultrafast
     ? splitCodexEffortSuffix(getModelUpstreamId("cx", model).replace(/\([^()]+\)\s*$/, "")).model
     : requestedModel;
@@ -189,7 +190,8 @@ async function selectProviderCredentials(provider, excludeConnectionIds, model, 
         if (data?.deploymentMode !== "pool" && azurePoolOwnsModel && data?.deployment !== model) return false;
       }
       const enabled = c.providerSpecificData?.enabledModels;
-      if (providerId === "codex" && Array.isArray(enabled) && enabled.length && allowlistModel && !enabled.includes(allowlistModel)) return false;
+      if (providerId === "codex" && Array.isArray(enabled) && enabled.length && allowlistModel
+        && !enabled.includes(allowlistModel) && !(fastBase && enabled.includes(fastBase))) return false;
       // Antigravity: skip if live quota exhausted for this model
       if (isAntigravity && model && antigravityQuotaCache) {
         const connQuotas = antigravityQuotaCache.get(c.id);

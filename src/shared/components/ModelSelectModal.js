@@ -442,7 +442,7 @@ export default function ModelSelectModal({
         ...(disabledModels[providerId] || []),
       ]);
       if (disabledIds.size === 0) return;
-      group.models = group.models.filter((m) => !disabledIds.has(m.id));
+      group.models = group.models.filter((m) => !disabledIds.has(m.id) && !disabledIds.has(m.fastBaseId));
       if (group.models.length === 0) delete groups[providerId];
     });
 
@@ -459,6 +459,7 @@ export default function ModelSelectModal({
         const enabledSet = new Set(explicitEnabled);
         const alias = group.alias || getProviderAlias(providerId) || providerId;
         group.models = group.models.filter((m) =>
+          (m.fastBaseId && enabledSet.has(m.fastBaseId)) ||
           enabledSet.has(m.id) ||
           enabledSet.has(m.value) ||
           enabledSet.has(`${alias}/${m.id}`) ||

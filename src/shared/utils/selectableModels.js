@@ -96,6 +96,7 @@ export function buildStandardProviderModels({ alias, hardcodedModels, customMode
   const merged = [
     ...applyQoderModelNames(catalog, customModels, alias).map((m) => ({
       id: m.id, name: m.name, value: `${alias}/${m.id}`, kind: getModelKind(m), caps: liveModelCaps(m),
+      ...(m.fastBaseId && alias === "cx" ? { fastBaseId: m.fastBaseId } : {}),
     })),
     ...aliasModels,
     ...registeredModels,
@@ -361,7 +362,7 @@ export function buildModelGroups({
       ...(disabledModelsSafe[providerId] || []),
     ]);
     if (disabledIds.size === 0) return;
-    group.models = group.models.filter((m) => !disabledIds.has(m.id));
+    group.models = group.models.filter((m) => !disabledIds.has(m.id) && !disabledIds.has(m.fastBaseId));
     if (group.models.length === 0) delete groups[providerId];
   });
 
@@ -378,6 +379,7 @@ export function buildModelGroups({
       const enabledSet = new Set(explicitEnabled);
       const alias = group.alias || getProviderAlias(providerId) || providerId;
       group.models = group.models.filter((m) =>
+        (m.fastBaseId && enabledSet.has(m.fastBaseId)) ||
         enabledSet.has(m.id) ||
         enabledSet.has(m.value) ||
         enabledSet.has(`${alias}/${m.id}`) ||

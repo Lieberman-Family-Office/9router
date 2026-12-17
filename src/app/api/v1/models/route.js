@@ -8,7 +8,7 @@ import {
   isOpenAICompatibleProvider,
 } from "@/shared/constants/providers";
 import { getProviderConnections, getCombos, getCustomModels, getModelAliases, getSettings } from "@/lib/localDb";
-import { getModelServiceTier, getModelUpstreamId } from "open-sse/config/providerModels.js";
+import { getModelMeta, getModelServiceTier, getModelUpstreamId } from "open-sse/config/providerModels.js";
 import { isRemovedModel } from "open-sse/providers/models/schema.js";
 import { getDisabledModels } from "@/lib/disabledModelsDb";
 import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyAccess.js";
@@ -410,7 +410,12 @@ export async function buildModelsList(kindFilter, options = {}) {
   } catch (e) {
     console.log("Could not fetch disabled models");
   }
-  const isDisabled = (alias, modelId) => Array.isArray(disabledByAlias[alias]) && disabledByAlias[alias].includes(modelId);
+  const isDisabled = (alias, modelId) => {
+    const ids = disabledByAlias[alias];
+    if (!Array.isArray(ids)) return false;
+    const base = ["cx", "codex"].includes(alias) && getModelMeta("cx", modelId)?.fastBaseId;
+    return ids.includes(modelId) || (base && ids.includes(base));
+  };
 
   const activeConnectionByProvider = new Map();
   for (const conn of connections) {
@@ -634,7 +639,10 @@ export async function buildModelsList(kindFilter, options = {}) {
       const dedicatedModelIds = providerId === "codex" && ultrafastConnections.length > 0
         ? providerModels.filter(model => model.serviceTier === "ultrafast").map(model => model.id)
         : [];
-      const mergedModelIds = Array.from(new Set([...modelIds, ...customModelIds, ...aliasModelIds, ...dedicatedModelIds]));
+      const fastIds = providerId === "codex" && hasExplicitEnabledModels
+        ? providerModels.filter(m => m.fastBaseId && modelIds.includes(m.fastBaseId)).map(m => m.id)
+        : [];
+      const mergedModelIds = Array.from(new Set([...modelIds, ...customModelIds, ...aliasModelIds, ...dedicatedModelIds, ...fastIds]));
 
       for (const modelId of mergedModelIds) {
         // Resolve kind: prefer custom/live metadata, then static, then ID heuristics.

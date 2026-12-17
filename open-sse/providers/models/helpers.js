@@ -1,5 +1,23 @@
 import { FORMATS } from "../../translator/formats.js";
 
+// ponytail: refresh this set from openai/codex models-manager/models.json when its tiers change.
+export const CODEX_FAST_MODELS = new Set([
+  "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra",
+  "gpt-6-sol", "gpt-6-astra", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra",
+  "gpt-5.6-luna", "gpt-5.5", "codex-auto-review",
+]);
+
+export function withCodexFastModels(models) {
+  return models.flatMap(model => {
+    const upstreamModelId = model.upstreamModelId || model.id;
+    if (model.serviceTier || model.supportsFastMode === false || !CODEX_FAST_MODELS.has(upstreamModelId)) return [model];
+    return [model, {
+      ...model, id: `${model.id}-fast`, name: `${model.name} Fast`,
+      upstreamModelId, fastBaseId: model.id, serviceTier: "priority",
+    }];
+  });
+}
+
 // Codex auto-generates a "-review" variant for each llm model (review quota family)
 export const CODEX_REVIEW_SUFFIX = "-review";
 

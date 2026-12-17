@@ -50,6 +50,8 @@ afterEach(() => vi.unstubAllEnvs());
 const post = body => handleChat(new Request("http://localhost/v1/responses", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer test-client" }, body: JSON.stringify(body) }));
 it.each([
   ["responses", "gpt-6.3-astra(high)", "fast", "gpt-6.3-astra", "priority"],
+  ["chat/completions", "gpt-6.1-terra-fast-high", undefined, "gpt-6.1-terra", "priority"],
+  ["responses", "codex-auto-review-fast", undefined, "codex-auto-review", "priority"],
   ["chat/completions", "gpt-6.1-terra", "priority", "gpt-6.1-terra", "priority"],
   ["responses", "gpt-6-luna", undefined, "gpt-6-luna", undefined],
   ["responses", "gpt-6.2-sol-review", "fast", "gpt-6.2-sol", "priority"],
@@ -66,6 +68,26 @@ it.each([
   const sent = JSON.parse(mocks.transport.mock.calls[0][1].body);
   expect(sent.model).toBe(model);
   expect(sent.service_tier).toBe(tier);
+});
+
+it.each(["cx/gpt-6.3-astra-fast(high)", "fast-combo"])('dispatches %s at priority without a tier field', async model => {
+  mocks.accounts[0].providerSpecificData = { enabledModels: ["gpt-6.3-astra"] };
+  mocks.combos["fast-combo"] = { name: "fast-combo", models: ["cx/gpt-6.3-astra-fast(xhigh)"] };
+  const response = await post({ model, input: "OK", stream: true });
+  expect(response.status).toBe(200);
+  await response.text();
+  expect(mocks.transport).toHaveBeenCalledTimes(1);
+  const options = mocks.transport.mock.calls[0][1];
+  expect(options.headers.Authorization).toBe("Bearer ordinary-test");
+  expect(JSON.parse(options.body)).toMatchObject({
+    model: "gpt-6.3-astra", service_tier: "priority", reasoning: { effort: model === "fast-combo" ? "xhigh" : "high" },
+  });
+});
+
+it.each(["gpt-reserve-fast", "gpt-6.3-astra-fast(bogus)", "gpt-6.3-astra-fast-fast"])('rejects invalid Fast route %s without remapping', async id => {
+  const response = await post({ model: `cx/${id}`, input: "OK", stream: true });
+  expect(response.status).toBe(400);
+  expect(mocks.transport).not.toHaveBeenCalled();
 });
 
 const assertTransport = model => {

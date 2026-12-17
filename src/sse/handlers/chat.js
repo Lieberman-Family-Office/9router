@@ -23,7 +23,7 @@ import { handleBypassRequest } from "open-sse/utils/bypassHandler.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import { detectFormatByEndpoint } from "open-sse/translator/formats.js";
 import { AI_PROVIDERS } from "@/shared/constants/providers.js";
-import { resolveCodexChatGptModel } from "open-sse/providers/codexChatGptModels.js";
+import { isInvalidCodexFastRoute, resolveCodexChatGptModel } from "open-sse/providers/codexChatGptModels.js";
 import { resolveSessionIdentity } from "open-sse/utils/sessionManager.js";
 import * as log from "../utils/logger.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
@@ -287,6 +287,9 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest, request, 
   }
 
   let { provider, model } = modelInfo;
+  if (provider === "codex" && isInvalidCodexFastRoute(model)) {
+    return errorResponse(HTTP_STATUS.BAD_REQUEST, "Unsupported Codex Fast model or reasoning suffix");
+  }
   const requestedProvider = provider;
   const fallbackProviderId = AI_PROVIDERS[requestedProvider]?.credentialFallback || null;
 

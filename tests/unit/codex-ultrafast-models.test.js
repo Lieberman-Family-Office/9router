@@ -53,6 +53,22 @@ it("publishes Fast only for supported ordinary ChatGPT routes", async () => {
   expect(list.filter(m => m.id.startsWith("cx/")).every(m => !m.default_service_tier)).toBe(true);
 });
 
+it("shows Fast options in the picker and models API only for enabled base routes", async () => {
+  const { buildModelGroups } = await import("../../src/shared/utils/selectableModels.js");
+  mocks.connections[0].providerSpecificData = { enabledModels: ["gpt-6.3-astra", "gpt-reserve"] };
+  for (const disabled of [false, true]) {
+    mocks.disabled = disabled ? { cx: ["gpt-6.3-astra"] } : {};
+    const groups = buildModelGroups({ connections: mocks.connections, disabledModels: mocks.disabled });
+    const ids = groups.codex.models.map(m => m.value);
+    const api = (await buildModelsList(["llm"])).map(m => m.id);
+    for (const values of [ids, api]) {
+      expect(values.includes("cx/gpt-6.3-astra-fast")).toBe(!disabled);
+      expect(values).not.toContain("cx/gpt-reserve-fast");
+      expect(values).not.toContain("cx/gpt-6-sol-fast");
+    }
+  }
+});
+
 it("honors per-account tier exclusions without making Fast the default", async () => {
   mocks.connections[0].accessToken = "test-token";
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ models: [
@@ -66,6 +82,8 @@ it("honors per-account tier exclusions without making Fast the default", async (
   const astra = models.find(m => m.id === "gpt-6-astra");
   expect(astra.supportsFastMode).toBe(true);
   expect(astra.default_service_tier).toBeUndefined();
+  expect(models.map(m => m.id)).toContain("gpt-6-astra-fast");
+  expect(models.map(m => m.id)).not.toContain("gpt-6.2-sol-fast");
 });
 
 it.each(["codex", "github", "openai-compatible-test", "anthropic-compatible-test"])("filters removed models from %s discovery", async provider => {

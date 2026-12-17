@@ -41,8 +41,9 @@ describe("Codex registry — ghost models removed (#4202)", () => {
     expect(codexSrc).not.toMatch(/id:\s*"gpt-5\.4-image"/);
   });
 
-  it("gpt-5.5 is removed", () => {
-    expect(codexSrc).not.toMatch(/id:\s*"gpt-5\.5"/);
+  it("lists GPT-5.5 for ChatGPT Fast mode without restoring its image route", async () => {
+    const { getProviderModels } = await import("../../open-sse/config/providerModels.js");
+    expect(getProviderModels("cx").map(m => m.id)).toEqual(expect.arrayContaining(["gpt-5.5", "gpt-5.5-fast"]));
   });
 
   it("gpt-5.5-image is removed", () => {

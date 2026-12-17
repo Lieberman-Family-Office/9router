@@ -114,7 +114,11 @@ const appendCodexReviewModels = (models) => models.flatMap((model) => {
   ];
 });
 
-const parseCodexModels = (data) => appendCodexReviewModels(parseOpenAIStyleModels(data));
+const parseCodexModels = (data) => {
+  const models = appendCodexReviewModels(parseOpenAIStyleModels(data));
+  const available = new Set(models.filter(m => m.supportsFastMode !== false).map(m => m.id));
+  return [...models, ...codexProvider.models.filter(m => m.fastBaseId && available.has(m.fastBaseId))];
+};
 
 const createOpenAIModelsConfig = (url) => ({
   url,

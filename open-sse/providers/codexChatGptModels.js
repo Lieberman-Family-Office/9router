@@ -6,26 +6,10 @@
  * Fast eligibility: openai/codex codex-rs/models-manager/models.json, 2026-12-16.
  * Only models advertising priority or the legacy fast speed tier qualify.
  */
-import { getModelServiceTier, getModelUpstreamId, splitCodexEffortSuffix } from "../config/providerModels.js";
+import { getModelMeta, getModelServiceTier, getModelUpstreamId, splitCodexEffortSuffix } from "../config/providerModels.js";
+import { CODEX_FAST_MODELS } from "./models/helpers.js";
 
 export const CODEX_CHATGPT_DEFAULT_MODEL = "gpt-5.5";
-
-// ponytail: pinned Codex catalog; refresh from models.json when new tiers ship.
-const CODEX_FAST_MODELS = new Set([
-  "gpt-6.3-astra",
-  "gpt-6.1-terra",
-  "gpt-6-luna",
-  "codex-auto-review",
-  "gpt-6.2-sol",
-  "gpt-6.2-astra",
-  "gpt-6.1-sol",
-  "gpt-6-sol",
-  "gpt-6-astra",
-  "gpt-5.6-sol",
-  "gpt-5.6-terra",
-  "gpt-5.6-luna",
-  CODEX_CHATGPT_DEFAULT_MODEL,
-]);
 
 const CODEX_CHATGPT_ALLOWED = new Set([...CODEX_FAST_MODELS, "gpt-5.3-codex-spark"]);
 
@@ -33,6 +17,14 @@ function normalizeCodexModelId(model) {
   if (!model || typeof model !== "string") return "";
   const upstream = getModelUpstreamId("cx", model).replace(/\([^()]+\)\s*$/, "");
   return splitCodexEffortSuffix(upstream).model;
+}
+
+export function isInvalidCodexFastRoute(model) {
+  if (!/-fast(?:$|[-(])/.test(model)) return false;
+  const entry = getModelMeta("cx", model);
+  if (!entry?.fastBaseId) return true;
+  const suffix = model.trim().slice(entry.id.length);
+  return !/^(?:-(?:none|minimal|low|medium|high|xhigh|max)|\((?:none|minimal|low|medium|high|xhigh|max)\))?$/.test(suffix);
 }
 
 export function supportsCodexFastMode(model) {
