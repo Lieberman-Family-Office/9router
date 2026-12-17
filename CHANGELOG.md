@@ -1,4 +1,4 @@
-# Unreleased
+# v0.5.91-lfenergy.26 (2026-12-16)
 
 - ChatGPT/Codex now uses standard speed by default. Select a Fast model in a picker or combo (for example, `cx/gpt-6.3-astra-fast(high)`), or send `service_tier: "fast"` or `"priority"` on an eligible model. `/v1/models` advertises Fast support. Dedicated Ultrafast routes are unchanged.
 
