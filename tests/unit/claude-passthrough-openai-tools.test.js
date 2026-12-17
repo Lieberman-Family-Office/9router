@@ -103,7 +103,7 @@ describe("defaultClaudeToolType OpenAI function rewrite", () => {
   });
 });
 
-describe("Claude UA + OpenAI tools: translate instead of passthrough", () => {
+describe("Claude Code dispatch", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     executeMock.mockResolvedValue({
@@ -116,6 +116,28 @@ describe("Claude UA + OpenAI tools: translate instead of passthrough", () => {
       success: true,
       response: new Response("{}", { status: 200 }),
     });
+  });
+
+  it.each([
+    ["(high)", undefined, "high"],
+    ["(xhigh)", undefined, "xhigh"],
+    ["(xhigh)", "medium", "medium"],
+    ["", undefined, undefined],
+  ])("native Opus suffix %s with client effort %s", async (suffix, effort, expected) => {
+    const model = `claude-opus-5-5${suffix}`;
+    const format = { type: "json_schema", schema: { type: "object" } };
+    const body = {
+      model: `cc/${model}`, messages: [{ role: "user", content: "fixture" }], max_tokens: 128,
+      stream: false, output_config: { format, ...(effort && { effort }) },
+    };
+    await handleChatCore({
+      body, modelInfo: { provider: "claude", model }, credentials: {}, sourceFormatOverride: "claude",
+      clientRawRequest: { body, endpoint: "/v1/v1/messages", headers: { "x-app": "cli" } },
+    });
+    const sent = executeMock.mock.calls.at(-1)[0].body;
+    expect(sent).toMatchObject({ model: "claude-opus-5-5", max_tokens: 128, output_config: { format } });
+    expect(sent.output_config.effort).toBe(expected);
+    expect(body.output_config.effort).toBe(effort);
   });
 
   it("translates OpenAI function tools to Anthropic custom before Claude upstream", async () => {

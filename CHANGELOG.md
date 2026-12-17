@@ -1,3 +1,8 @@
+# v0.5.91-lfenergy.27 (candidate)
+
+- Native Claude requests honor model effort suffixes when the client omits effort. Explicit client effort, structured output and token limits are preserved.
+- Managed OAuth can renew expired grants when a provider retains its refresh token. Model discovery preserves account context and exact expiry.
+
 # v0.5.91-lfenergy.26 (2026-12-16)
 
 - ChatGPT/Codex now uses standard speed by default. Select a Fast model in a picker or combo (for example, `cx/gpt-6.3-astra-fast(high)`), or send `service_tier: "fast"` or `"priority"` on an eligible model. `/v1/models` advertises Fast support. Dedicated Ultrafast routes are unchanged.

@@ -1,7 +1,7 @@
 import { detectFormat, getTargetFormat, resolveTransport } from "../services/provider.js";
 import { translateRequest } from "../translator/index.js";
 import { AntigravityInlineDataError } from "../translator/errors.js";
-import { applyThinking, extractThinking, stripThinkingSuffix } from "../translator/concerns/thinkingUnified.js";
+import { applyThinking, extractThinking, parseSuffix, stripThinkingSuffix } from "../translator/concerns/thinkingUnified.js";
 import { FORMATS } from "../translator/formats.js";
 import { normalizeClaudePassthrough, anchorClaudeCache } from "../translator/formats/claude.js";
 import { createStreamController } from "../utils/streamHandler.js";
@@ -230,6 +230,11 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       if (suffixThinking.context_management) {
         translatedBody.context_management = suffixThinking.context_management;
       }
+    }
+    // Native Claude skips translation. Map only the suffix, preserving client effort, format and token limits.
+    if (provider === "claude" && body.output_config?.effort == null && parseSuffix(upstreamModel).override?.mode === "level") {
+      const effort = applyThinking(sourceFormat, upstreamModel, {}, provider).output_config?.effort;
+      if (effort) translatedBody.output_config = { ...body.output_config, effort };
     }
     // Normalize newer Cowork/CC beta shapes (adaptive thinking, mid-conversation system) the API rejects
     if (clientTool === "claude") normalizeClaudePassthrough(translatedBody, translatedBody.model, provider);

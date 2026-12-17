@@ -83,6 +83,11 @@ describe("native Codex passthrough thinking suffixes", () => {
     });
   });
 
+  it.each(["high", "xhigh"])("forwards %s effort on Astra 6.3 without a model substitution", async (effort) => {
+    const body = await runNativeCodexRequest(`gpt-6.3-astra(${effort})`);
+    expect(body).toMatchObject({ model: "gpt-6.3-astra", reasoning: { effort } });
+  });
+
   it("forwards max effort for Sol", async () => {
     const body = await runNativeCodexRequest("gpt-5.6-sol(max)");
 
