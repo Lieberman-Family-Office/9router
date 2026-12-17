@@ -1,5 +1,7 @@
 # v0.5.91-lfenergy.27 (candidate)
 
+- Claude replies now use the Responses API format for non-streaming `/v1/responses` requests. Streaming Chat Completions emit `[DONE]` once after Claude's `message_stop`.
+- Claude OAuth requests profile and inference access without permission to create API keys.
 - Native passthrough to the `claude` provider maps level suffixes to effort on adaptive models. It skips this mapping when the client supplies effort or disables thinking. The mapping preserves structured output and token limits. Budget-only models and Anthropic-compatible providers are unchanged.
 - Includes the managed OAuth fixes from `.26`: repeat renewal with an unchanged refresh token and model discovery that preserves account context and exact expiry.
 

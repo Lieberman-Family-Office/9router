@@ -1,5 +1,6 @@
 import { translateResponse, initState } from "../translator/index.js";
 import { FORMATS } from "../translator/formats.js";
+import { CLAUDE_EVENT } from "../translator/schema/streamEvents.js";
 import { PROVIDERS } from "../config/providers.js";
 import { liftReasoningAliases } from "../translator/concerns/reasoning.js";
 import { trackPendingRequest, appendRequestLog } from "@/lib/usageDb.js";
@@ -141,6 +142,17 @@ export function createSSEStream(options = {}) {
         service_tier: returnedServiceTier
       }, finalUsage, ttftAt);
     }
+  };
+
+  // A Claude finish reason can precede message_stop. EOF alone is not completion.
+  const claudeToChat = targetFormat === FORMATS.CLAUDE && sourceFormat === FORMATS.OPENAI;
+  const hasPendingData = line => line && !(claudeToChat && streamDoneSent);
+  const finishClaudeChat = (event, controller) => {
+    if (!claudeToChat || streamDoneSent || event.type !== CLAUDE_EVENT.MESSAGE_STOP) return;
+    reqLogger?.appendConvertedChunk?.(SSE_DONE);
+    controller.enqueue(sharedEncoder.encode(SSE_DONE));
+    streamDoneSent = true;
+    finalizeStream();
   };
 
   // Emit the deferred response.completed now — at [DONE], or when the watchdog
@@ -330,7 +342,7 @@ export function createSSEStream(options = {}) {
         }
 
         // Translate mode
-        if (!trimmed) continue;
+        if (!hasPendingData(trimmed)) continue;
 
         const parsed = parseSSELine(trimmed, targetFormat);
         if (!parsed) continue;
@@ -472,6 +484,7 @@ export function createSSEStream(options = {}) {
             sseEmittedCount++;
           }
         }
+        finishClaudeChat(parsed, controller);
         if (isOpenAIResponsesStream && sourceFormat === FORMATS.OPENAI && openAIResponsesTerminalSeen && !streamDoneSent) {
           const doneOutput = "data: [DONE]\n\n";
           reqLogger?.appendConvertedChunk?.(doneOutput);
@@ -536,7 +549,7 @@ export function createSSEStream(options = {}) {
           return;
         }
 
-        if (buffer.trim()) {
+        if (hasPendingData(buffer.trim())) {
           // Same parse as the transform loop: without targetFormat this only
           // accepts "data: " lines, so an NDJSON provider (Ollama) lost whatever
           // arrived without its closing newline.
@@ -569,6 +582,7 @@ export function createSSEStream(options = {}) {
                 controller.enqueue(sharedEncoder.encode(output));
               }
             }
+            finishClaudeChat(parsed, controller);
           }
         }
 

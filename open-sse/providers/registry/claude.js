@@ -77,7 +77,6 @@ export default {
     authorizeUrl: "https://claude.ai/oauth/authorize",
     tokenUrl: "https://api.anthropic.com/v1/oauth/token",
     scopes: [
-      "org:create_api_key",
       "user:profile",
       "user:inference",
     ],

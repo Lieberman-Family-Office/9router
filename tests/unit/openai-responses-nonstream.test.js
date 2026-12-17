@@ -85,6 +85,52 @@ describe("non-stream Chat upstream for a Responses-API client (op-ericding bug)"
   });
 });
 
+describe("non-stream Claude upstream for a Responses client", () => {
+  const body = {
+    id: "msg_1", model: "claude-opus-5-5", stop_reason: "end_turn",
+    content: [{ type: "text", text: "hello" }],
+    usage: { input_tokens: 10, output_tokens: 5 },
+  };
+  const translate = (input, ...args) => translateNonStreamingResponse(
+    input, FORMATS.CLAUDE, FORMATS.OPENAI_RESPONSES, ...args,
+  );
+
+  it("returns Responses output and usage without changing Chat or native clients", () => {
+    const out = translate(body);
+    expect(out).toMatchObject({
+      object: "response", status: "completed", model: body.model,
+      output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "hello" }] }],
+      usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+    });
+    expect(out).not.toHaveProperty("choices");
+    expect(translateNonStreamingResponse(body, FORMATS.CLAUDE, FORMATS.OPENAI).object).toBe("chat.completion");
+    expect(translateNonStreamingResponse(body, FORMATS.CLAUDE, FORMATS.CLAUDE)).toBe(body);
+  });
+
+  it("preserves reasoning and the custom tool call identity and flags", () => {
+    const tools = new Set(["exec"]);
+    const out = translate({ ...body, stop_reason: "tool_use", content: [
+      { type: "thinking", thinking: "summary" },
+      { type: "tool_use", id: "tool_1", name: "exec", input: { input: "pwd" } },
+    ] }, tools, tools);
+    expect(out.status).toBe("completed");
+    expect(out.output).toMatchObject([
+      { type: "reasoning", summary: [{ text: "summary" }] },
+      { type: "custom_tool_call", call_id: "tool_1", name: "exec", input: "pwd", async: true },
+    ]);
+  });
+
+  it.each([["max_tokens", "max_output_tokens"], ["refusal", "content_filter"]])(
+    "maps %s to an incomplete response", (stop_reason, reason) => {
+      expect(translate({ ...body, stop_reason })).toMatchObject({ status: "incomplete", incomplete_details: { reason } });
+    },
+  );
+
+  it("handles a Claude-compatible upstream returning a Chat body", () => {
+    expect(translate(CHAT_TOOL_BODY).output[0]).toMatchObject({ type: "function_call", call_id: "call_1" });
+  });
+});
+
 describe("forced-SSE JSON path for a Responses-API client behind a chat upstream", () => {
   const sseCtx = (sourceFormat, targetFormat) => {
     const encoder = new TextEncoder();

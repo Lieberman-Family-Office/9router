@@ -127,6 +127,29 @@ describe("claude-to-openai: thinking never leaks markers into content", () => {
   });
 });
 
+describe("Claude to Chat Completions: stream termination", () => {
+  async function translate(tail, format = FORMATS.OPENAI) {
+    const events = claudeThinkingStream().slice(0, -1);
+    const input = events.map(e => `data: ${JSON.stringify(e)}\n\n`).join("") + tail;
+    return drain(new Response(input).body.pipeThrough(
+      createSSETransformStreamWithLogger(FORMATS.CLAUDE, format, "claude"),
+    ));
+  }
+
+  const stop = 'data: {"type":"message_stop"}';
+  it.each(["\n\n", "", "\n\ndata: [DONE]\n\n"])('ends once after the finish chunk (suffix %j)', async suffix => {
+    const text = await translate(stop + suffix);
+    expect(parseEvents(text).at(-1).choices[0].finish_reason).toBe("stop");
+    expect(text.match(/data: \[DONE\]/g)).toHaveLength(1);
+    expect(text.endsWith("data: [DONE]\n\n")).toBe(true);
+  });
+
+  it("does not signal completion on truncated input or append a chat sentinel to Responses", async () => {
+    expect(await translate("")).not.toContain("[DONE]");
+    expect(await translate(stop + "\n\n", FORMATS.OPENAI_RESPONSES)).not.toContain("[DONE]");
+  });
+});
+
 describe("Responses translator: reasoning closes before the answer", () => {
   it("Claude upstream: reasoning item is done before the message item opens", async () => {
     const events = await viaResponsesTranslator(claudeThinkingStream(), FORMATS.CLAUDE, "claude", "claude-opus-5");
