@@ -13,7 +13,7 @@ import { buildRequestDetail, extractRequestConfig, extractUsageFromResponse, sav
 import { appendRequestLog, saveRequestDetail } from "@/lib/usageDb.js";
 import { decloakToolNames } from "../../utils/claudeCloaking.js";
 import { restoreToolNames } from "../../utils/opencodeFingerprint.js";
-import { ROLE, RESPONSES_ITEM } from "../../translator/schema/index.js";
+import { CLAUDE_STOP, OPENAI_FINISH, ROLE, RESPONSES_ITEM, RESPONSES_STATUS, RESPONSES_INCOMPLETE_REASON } from "../../translator/schema/index.js";
 
 /**
  * Convert an OpenAI Chat Completions non-streaming response body into the
@@ -94,9 +94,23 @@ function openAICompletionToResponses(responseBody, customToolNames = null, async
   };
 }
 
-/**
- * Translate non-streaming response body from provider format → OpenAI format.
- */
+function finishClaudeTranslation(chat, sourceFormat, customToolNames, asyncToolNames) {
+  if (sourceFormat !== FORMATS.OPENAI_RESPONSES) return chat;
+  const response = openAICompletionToResponses(chat, customToolNames, asyncToolNames);
+  switch (response.status) {
+    case CLAUDE_STOP.STOP_SEQUENCE:
+      return { ...response, status: RESPONSES_STATUS.COMPLETED };
+    case CLAUDE_STOP.MAX_TOKENS:
+    case OPENAI_FINISH.LENGTH:
+      return { ...response, status: RESPONSES_STATUS.INCOMPLETE, incomplete_details: { reason: RESPONSES_INCOMPLETE_REASON.MAX_OUTPUT_TOKENS } };
+    case CLAUDE_STOP.REFUSAL:
+    case OPENAI_FINISH.CONTENT_FILTER:
+      return { ...response, status: RESPONSES_STATUS.INCOMPLETE, incomplete_details: { reason: RESPONSES_INCOMPLETE_REASON.CONTENT_FILTER } };
+    default:
+      return response;
+  }
+}
+
 export function translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames = null, asyncToolNames = null) {
   if (targetFormat === sourceFormat) return responseBody;
   // Provider responded in OpenAI Chat Completions shape but the client speaks
@@ -181,7 +195,9 @@ export function translateNonStreamingResponse(responseBody, targetFormat, source
     // Some providers (e.g. xiaomi-tokenplan) return OpenAI-format responses even when
     // the request was translated to Claude format — the targetFormat is Claude but the
     // actual response is OpenAI-native and needs no further translation.
-    if (responseBody.choices || (responseBody.content && !Array.isArray(responseBody.content))) return responseBody;
+    if (responseBody.choices || (responseBody.content && !Array.isArray(responseBody.content))) {
+      return finishClaudeTranslation(responseBody, sourceFormat, customToolNames, asyncToolNames);
+    }
 
     let textContent = "", thinkingContent = "";
     const toolCalls = [];
@@ -223,7 +239,7 @@ export function translateNonStreamingResponse(responseBody, targetFormat, source
         total_tokens: (responseBody.usage.input_tokens || 0) + (responseBody.usage.output_tokens || 0)
       };
     }
-    return result;
+    return finishClaudeTranslation(result, sourceFormat, customToolNames, asyncToolNames);
   }
 
   // Ollama

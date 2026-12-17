@@ -1,7 +1,7 @@
 import { detectFormat, getTargetFormat, resolveTransport } from "../services/provider.js";
 import { translateRequest } from "../translator/index.js";
 import { AntigravityInlineDataError } from "../translator/errors.js";
-import { applyThinking, extractThinking, stripThinkingSuffix } from "../translator/concerns/thinkingUnified.js";
+import { applyThinking, extractThinking, parseSuffix, stripThinkingSuffix } from "../translator/concerns/thinkingUnified.js";
 import { FORMATS } from "../translator/formats.js";
 import { normalizeClaudePassthrough, anchorClaudeCache } from "../translator/formats/claude.js";
 import { createStreamController } from "../utils/streamHandler.js";
@@ -63,6 +63,14 @@ export function stripContinuityFields(body) {
     }
   }
   return body;
+}
+
+function applyNativeClaudeEffort(body, model, provider) {
+  if (provider !== "claude" || body.thinking?.type === "disabled" || body.output_config?.effort != null) return;
+  if (parseSuffix(model).override?.mode !== "level") return;
+  // Resolve on a scratch body so only effort, not token floors or thinking defaults, reaches passthrough.
+  const effort = applyThinking(FORMATS.CLAUDE, model, {}, provider).output_config?.effort;
+  if (effort) body.output_config = { ...body.output_config, effort };
 }
 
 export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides }) {
@@ -231,6 +239,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
         translatedBody.context_management = suffixThinking.context_management;
       }
     }
+    applyNativeClaudeEffort(translatedBody, upstreamModel, provider);
     // Normalize newer Cowork/CC beta shapes (adaptive thinking, mid-conversation system) the API rejects
     if (clientTool === "claude") normalizeClaudePassthrough(translatedBody, translatedBody.model, provider);
   } else {
