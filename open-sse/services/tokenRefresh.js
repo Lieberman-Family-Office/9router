@@ -1,4 +1,5 @@
 import { PROVIDERS } from "../config/providers.js";
+import { withRefreshAccount } from "./tokenRefresh/dedup.js";
 import { OAUTH_ENDPOINTS, REFRESH_LEAD_MS } from "../config/appConstants.js";
 import {
   refreshXaiToken,
@@ -181,7 +182,7 @@ export async function getAccessToken(provider, credentials, log) {
     log?.warn?.("TOKEN_REFRESH", `No valid refresh token available for provider: ${provider}`);
     return null;
   }
-  return _getAccessTokenInternal(provider, credentials, log);
+  return withRefreshAccount(provider, credentials, () => _getAccessTokenInternal(provider, credentials, log));
 }
 
 async function _getAccessTokenInternal(provider, credentials, log) {
@@ -199,7 +200,8 @@ async function _getAccessTokenInternal(provider, credentials, log) {
 export async function refreshTokenByProvider(provider, credentials, log) {
   if (!credentials.refreshToken) return null;
   const handler = REFRESH_HANDLERS[provider];
-  return handler ? handler(credentials, log) : refreshAccessToken(provider, credentials.refreshToken, credentials, log);
+  return withRefreshAccount(provider, credentials, () =>
+    handler ? handler(credentials, log) : refreshAccessToken(provider, credentials.refreshToken, credentials, log));
 }
 
 export function formatProviderCredentials(provider, credentials, log) {
