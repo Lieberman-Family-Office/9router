@@ -3,14 +3,19 @@
  * OpenAI Platform / Codex-CLI defaults (gpt-5, gpt-5.4, gpt-4o, o3, …) 400 with:
  *   "The '…' model is not supported when using Codex with a ChatGPT account."
  *
- * Allowlist verified live against ChatGPT OAuth (2026-09-26). Registry entries
- * that still 400 (e.g. gpt-5.4) are intentionally omitted.
+ * Fast eligibility: openai/codex codex-rs/models-manager/models.json, 2026-12-16.
+ * Only models advertising priority or the legacy fast speed tier qualify.
  */
-import { getModelServiceTier } from "../config/providerModels.js";
+import { getModelServiceTier, getModelUpstreamId, splitCodexEffortSuffix } from "../config/providerModels.js";
 
 export const CODEX_CHATGPT_DEFAULT_MODEL = "gpt-5.5";
 
-const CODEX_CHATGPT_ALLOWED = new Set([
+// ponytail: pinned Codex catalog; refresh from models.json when new tiers ship.
+const CODEX_FAST_MODELS = new Set([
+  "gpt-6.3-astra",
+  "gpt-6.1-terra",
+  "gpt-6-luna",
+  "codex-auto-review",
   "gpt-6.2-sol",
   "gpt-6.2-astra",
   "gpt-6.1-sol",
@@ -19,14 +24,19 @@ const CODEX_CHATGPT_ALLOWED = new Set([
   "gpt-5.6-sol",
   "gpt-5.6-terra",
   "gpt-5.6-luna",
-  "gpt-5.5",
-  "gpt-5.3-codex-spark",
+  CODEX_CHATGPT_DEFAULT_MODEL,
 ]);
 
-/** Strip effort suffix `gpt-6-sol(high)` and `-review` quota variants. */
+const CODEX_CHATGPT_ALLOWED = new Set([...CODEX_FAST_MODELS, "gpt-5.3-codex-spark"]);
+
 function normalizeCodexModelId(model) {
   if (!model || typeof model !== "string") return "";
-  return model.replace(/\(.*\)$/, "").replace(/-review$/, "").trim();
+  const upstream = getModelUpstreamId("cx", model).replace(/\([^()]+\)\s*$/, "");
+  return splitCodexEffortSuffix(upstream).model;
+}
+
+export function supportsCodexFastMode(model) {
+  return getModelServiceTier("cx", model) !== "ultrafast" && CODEX_FAST_MODELS.has(normalizeCodexModelId(model));
 }
 
 /**

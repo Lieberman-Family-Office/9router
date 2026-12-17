@@ -1,3 +1,7 @@
+# Unreleased
+
+- ChatGPT/Codex now uses standard speed unless a client requests `service_tier: "fast"` or `"priority"` on an eligible model. `/v1/models` advertises Fast support. Dedicated Ultrafast routes are unchanged.
+
 # v0.5.91-lfenergy.24 (candidate)
 
 - Usage stats and history no longer expose client keys in JSON property names. Daily summaries retain separate counts for keys with the same display mask. The usage stream sends only the live dashboard fields.

@@ -333,6 +333,9 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest, request, 
       if (resolved.remappedFrom) {
         log.info("AUTH", `codex remapping ${resolved.remappedFrom} → ${resolved.model}`);
         model = resolved.model;
+        // A fallback model must not inherit a paid tier from an unsupported ID.
+        body = { ...body };
+        delete body.service_tier;
       }
     }
     // All accounts unavailable

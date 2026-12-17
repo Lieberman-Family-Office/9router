@@ -9,6 +9,7 @@ import { normalizeResponsesInput } from "../translator/formats/responsesApi.js";
 import { fetchImageAsBase64 } from "../translator/concerns/image.js";
 import { getModelUpstreamId, getModelServiceTier, getProviderModels, splitCodexEffortSuffix } from "../config/providerModels.js";
 import { getThinkingLevels } from "../providers/thinkingLevels.js";
+import { supportsCodexFastMode } from "../providers/codexChatGptModels.js";
 import {
   normalizeMultiAgent,
   normalizeContextManagement,
@@ -813,8 +814,12 @@ export class CodexExecutor extends BaseExecutor {
     delete body.safety_identifier; // Droid CLI sends this but Codex doesn't support it
     delete body.previous_response_id; // store=false → backend can't resolve previous resp; avoid 404
 
-    // Dedicated registry routes select Ultrafast. Client tier overrides cannot change normal Fast routing.
-    body.service_tier = getModelServiceTier("cx", model) || "priority";
+    // Only dedicated routes can select Ultrafast. Ordinary requests opt in per turn.
+    const tier = getModelServiceTier("cx", model);
+    if (tier) body.service_tier = tier;
+    else if (["fast", "priority"].includes(body.service_tier) && supportsCodexFastMode(body.model)) {
+      body.service_tier = "priority";
+    } else if (body.service_tier !== "flex") delete body.service_tier;
 
     applyMultiAgentIncompatibilities(body);
 

@@ -34,6 +34,7 @@ export async function GET() {
           // seed thinking levels instead of guessing them (Pi, opencode).
           ...(Array.isArray(thinkingLevels) && thinkingLevels.length > 0 ? { thinking_levels: thinkingLevels } : {}),
           caps: {
+            supportsFastMode: c.supportsFastMode,
             vision: c.vision,
             search: c.search,
             reasoning: c.reasoning,
@@ -73,6 +74,7 @@ export async function GET() {
         alias: isRemovedModel(modelAliases[fullModel]) ? m.id : modelAliases[fullModel] || m.id,
         ...(Array.isArray(thinkingLevels) && thinkingLevels.length > 0 ? { thinking_levels: thinkingLevels } : {}),
         caps: {
+          supportsFastMode: c.supportsFastMode,
           vision: c.vision,
           search: c.search,
           reasoning: c.reasoning,

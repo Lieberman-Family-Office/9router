@@ -48,6 +48,26 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllEnvs());
 
 const post = body => handleChat(new Request("http://localhost/v1/responses", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer test-client" }, body: JSON.stringify(body) }));
+it.each([
+  ["responses", "gpt-6.3-astra(high)", "fast", "gpt-6.3-astra", "priority"],
+  ["chat/completions", "gpt-6.1-terra", "priority", "gpt-6.1-terra", "priority"],
+  ["responses", "gpt-6-luna", undefined, "gpt-6-luna", undefined],
+  ["responses", "gpt-6.2-sol-review", "fast", "gpt-6.2-sol", "priority"],
+  ["chat/completions", "gpt-6-sol", "default", "gpt-6-sol", undefined],
+  ["responses", "gpt-5.4", "fast", "gpt-5.5", undefined],
+])("routes %s %s with opt-in tier %s", async (endpoint, id, service_tier, model, tier) => {
+  const input = endpoint === "responses" ? { input: "OK" } : { messages: [{ role: "user", content: "OK" }] };
+  const response = await handleChat(new Request(`http://localhost/v1/${endpoint}`, {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer test-client" },
+    body: JSON.stringify({ model: `cx/${id}`, ...input, stream: true, service_tier }),
+  }));
+  expect(response.status).toBe(200);
+  await response.text();
+  const sent = JSON.parse(mocks.transport.mock.calls[0][1].body);
+  expect(sent.model).toBe(model);
+  expect(sent.service_tier).toBe(tier);
+});
+
 const assertTransport = model => {
   expect(mocks.transport).toHaveBeenCalledTimes(1);
   const [url, options] = mocks.transport.mock.calls[0];

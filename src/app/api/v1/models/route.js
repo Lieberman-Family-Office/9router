@@ -722,6 +722,10 @@ export async function buildModelsList(kindFilter, options = {}) {
       })) continue;
     }
     if (!model?.id || isRemovedModel(model.id) || seenModelIds.has(model.id)) continue;
+    if (["cx", "codex"].includes(alias) && model.capabilities?.supportsFastMode) {
+      model.service_tiers = [{ id: "priority", name: "Fast", description: "Faster responses, increased usage" }];
+      model.additional_speed_tiers = ["fast"];
+    }
     seenModelIds.add(model.id);
     dedupedModels.push(model);
   }

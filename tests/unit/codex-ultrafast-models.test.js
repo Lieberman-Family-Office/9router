@@ -44,6 +44,30 @@ it.each(["static", "enabled", "live", "custom", "alias"])("does not advertise re
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("publishes Fast only for supported ordinary ChatGPT routes", async () => {
+  const list = await buildModelsList(["llm"]);
+  const astra = list.find(m => m.id === "cx/gpt-6.3-astra");
+  expect(astra?.capabilities?.supportsFastMode).toBe(true);
+  expect(astra?.service_tiers).toContainEqual(expect.objectContaining({ id: "priority" }));
+  expect(list.find(m => m.id === "cx/gpt-daybreak-blue-latest")?.service_tiers).toBeUndefined();
+  expect(list.filter(m => m.id.startsWith("cx/")).every(m => !m.default_service_tier)).toBe(true);
+});
+
+it("honors per-account tier exclusions without making Fast the default", async () => {
+  mocks.connections[0].accessToken = "test-token";
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ models: [
+    { slug: "gpt-6.2-sol", service_tiers: [], additional_speed_tiers: [] },
+    { slug: "gpt-6-astra", additional_speed_tiers: ["fast"], default_service_tier: "priority" },
+  ] })));
+  const { GET } = await import("../../src/app/api/providers/[id]/models/route.js");
+  const response = await GET(null, { params: Promise.resolve({ id: "ordinary" }) });
+  const { models } = await response.json();
+  expect(models.find(m => m.id === "gpt-6.2-sol").supportsFastMode).toBe(false);
+  const astra = models.find(m => m.id === "gpt-6-astra");
+  expect(astra.supportsFastMode).toBe(true);
+  expect(astra.default_service_tier).toBeUndefined();
+});
+
 it.each(["codex", "github", "openai-compatible-test", "anthropic-compatible-test"])("filters removed models from %s discovery", async provider => {
   mocks.connections = [{ id: "test", provider, accessToken: "test-token", apiKey: "test-key", providerSpecificData: { baseUrl: "https://models.test/v1" } }];
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ data: [

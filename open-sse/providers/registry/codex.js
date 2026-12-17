@@ -58,6 +58,7 @@ export default {
     { id: "gpt-6.2-sol[1m]", name: "GPT 6.2 Sol (extended context)", upstreamModelId: "gpt-6.2-sol", responsesLite: true, thinkingLevels: GPT_6_LITE_THINKING_LEVELS },
     { id: "gpt-6.2-sol-review", name: "GPT 6.2 Sol Review", upstreamModelId: "gpt-6.2-sol", quotaFamily: "review" },
     { id: "gpt-6.2-sol-ultrafast", name: "GPT 6.2 Sol Ultrafast", upstreamModelId: "gpt-6.2-sol", serviceTier: "ultrafast", responsesLite: true, thinkingLevels: GPT_6_LITE_THINKING_LEVELS },
+    { id: "gpt-6.3-astra", name: "GPT 6.3 Astra" },
     { id: "gpt-6.2-astra", name: "GPT 6.2 Astra" },
     { id: "gpt-6.2-astra[1m]", name: "GPT 6.2 Astra (extended context)", upstreamModelId: "gpt-6.2-astra" },
     { id: "gpt-6.2-astra-review", name: "GPT 6.2 Astra Review", upstreamModelId: "gpt-6.2-astra", quotaFamily: "review" },

@@ -16,7 +16,22 @@ function streamFromText(text) {
 }
 
 describe("Codex fast tier and capacity handling", () => {
-  it("maps Codex fast tier to priority and max reasoning to xhigh", () => {
+  it.each([
+    "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra",
+    "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra",
+    "gpt-5.6-luna", "gpt-5.5", "codex-auto-review", "gpt-6.2-astra-review", "gpt-6-sol[1m]",
+  ])("advertises Fast for %s without changing its ChatGPT target", model => {
+    expect(resolveCodexChatGptModel(model).remappedFrom).toBeNull();
+    expect(getCapabilitiesForModel("cx", model).supportsFastMode).toBe(true);
+    const executor = new CodexExecutor();
+    for (const service_tier of ["fast", "priority"]) {
+      const body = executor.transformRequest(model, { model, input: "hi", service_tier }, true, {});
+      expect(body.service_tier).toBe("priority");
+    }
+    expect(executor.transformRequest(model, { model, input: "hi" }, true, {})).not.toHaveProperty("service_tier");
+  });
+
+  it("keeps unsupported Reserve standard and normalizes max reasoning to xhigh", () => {
     const executor = new CodexExecutor();
     const body = executor.transformRequest("gpt-reserve", {
       model: "gpt-reserve",
@@ -25,18 +40,18 @@ describe("Codex fast tier and capacity handling", () => {
       service_tier: "fast",
     }, true, {});
 
-    expect(body.service_tier).toBe("priority");
+    expect(body).not.toHaveProperty("service_tier");
     expect(body.reasoning.effort).toBe("xhigh");
   });
 
-  it.each([undefined, "default", "flex", "auto"])("forces priority tier when client sends %s", (tier) => {
+  it.each([undefined, "default", "flex", "auto", "invalid"])("does not opt into Fast when client sends %s", (tier) => {
     const body = new CodexExecutor().transformRequest("gpt-6.1-sol", {
       model: "gpt-6.1-sol",
       input: "hi",
       ...(tier ? { service_tier: tier } : {}),
     }, true, {});
 
-    expect(body.service_tier).toBe("priority");
+    expect(body.service_tier).toBe(tier === "flex" ? "flex" : undefined);
   });
 
   it.each(["gpt-6-astra", "gpt-6.1-sol"])("requests subscription Ultrafast for the dedicated %s route only", (model) => {
@@ -51,7 +66,7 @@ describe("Codex fast tier and capacity handling", () => {
     const normal = executor.transformRequest(model, {
       model, input: "hi", service_tier: "ultrafast",
     }, true, {});
-    expect(normal.service_tier).toBe("priority");
+    expect(normal).not.toHaveProperty("service_tier");
   });
 
   it.each(["gpt-6-astra", "gpt-6.1-sol"])("canonicalizes hyphen reasoning without losing the dedicated %s route", model => {
