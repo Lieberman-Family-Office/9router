@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import managed from "../../../src/lib/db/managed.cjs";
@@ -25,6 +26,39 @@ function validResult(result, generation, family) {
     Object.keys(result.refreshGenerations || {}).length === 1 &&
     result.refreshGenerations?.[family] === generation &&
     ["accessToken", "apiKey", "token", "copilotToken"].some(key => typeof result[key] === "string" && result[key]);
+}
+
+// Provider handlers often receive only the token. Keep the account identity request-local
+// without splitting the cross-process claim key (including for legacy token-only callers).
+const account = new AsyncLocalStorage();
+export function withRefreshAccount(provider, credentials, issue) {
+  if (process.env.NINEROUTER_MANAGED_WORKER !== "1") return issue();
+  const id = credentials.connectionId || credentials.id;
+  return account.run({ provider, id, generation: credentials.refreshGenerations?.oauth }, issue);
+}
+
+function canRenew(result, oldToken, family) {
+  const expiry = typeof result.expiresAt === "number" ? result.expiresAt * 1000 : Date.parse(result.expiresAt);
+  if (!Number.isFinite(expiry) || expiry > Date.now()) return false;
+  if (family === "copilot") return true;
+  if (result.refreshToken !== oldToken || !result.accessToken) return false;
+
+  // Under the coordination lock, require the exact completed grant in the active account.
+  // A missing write, reauthorization, stale caller or ambiguous issuer outcome cannot retry.
+  const current = account.getStore();
+  if (!current?.id || current.generation !== result.refreshGenerations.oauth) {
+    throw new Error("Unconfirmed OAuth refresh generation");
+  }
+  const row = globalThis._dbAdapter?.instance?.get(
+    "SELECT data FROM providerConnections WHERE id=? AND provider=? AND authType='oauth' AND isActive=1",
+    [current.id, current.provider],
+  );
+  const saved = row && JSON.parse(row.data);
+  if (saved?.refreshGenerations?.oauth !== current.generation || saved.refreshToken !== oldToken ||
+      saved.accessToken !== result.accessToken || saved.expiresAt !== result.expiresAt) {
+    throw new Error("Unconfirmed OAuth refresh persistence");
+  }
+  return true;
 }
 
 async function managedRefresh(provider, oldToken, fn) {
@@ -56,11 +90,7 @@ async function managedRefresh(provider, oldToken, fn) {
         let result;
         try { result = JSON.parse(flight.result); } catch { throw new Error("Invalid durable refresh result"); }
         if (!validResult(result, flight.generation, family)) throw new Error("Invalid durable refresh result");
-        if (family === "copilot") {
-          const expiry = typeof result.expiresAt === "number" ? result.expiresAt * 1000 : Date.parse(result.expiresAt);
-          if (!Number.isFinite(expiry)) throw new Error("Invalid Copilot expiry");
-          replace = expiry <= Date.now();
-        }
+        replace = canRenew(result, oldToken, family);
       }
       claimed = !flight || replace;
       if (claimed) {

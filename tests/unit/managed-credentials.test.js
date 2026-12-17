@@ -121,6 +121,46 @@ describe('managed family generation persistence', () => {
       await expect(updateProviderConnection('fake-id', { accessToken: 'fake' }, generations)).rejects.toThrow('generation');
     }
   });
+  for (const mode of ['rotated', 'unchanged', 'omitted']) {
+    it(`renews a persisted Codex grant twice when the replacement is ${mode}`, async () => {
+      const initial = { refreshToken: 'fake-original', expiresAt: new Date(0).toISOString() };
+      db.prepare("UPDATE providerConnections SET provider='codex',data=?").run(JSON.stringify(initial));
+      const issuer = vi.fn(async () => ({ ok: true, json: async () => ({
+        access_token: `fake-access-${issuer.mock.calls.length}`, expires_in: 3600,
+        refresh_token: mode === 'omitted' ? undefined : mode === 'rotated' ? 'fake-next' : initial.refreshToken,
+      }) }));
+      vi.doMock('undici', async () => ({ ...await vi.importActual('undici'), fetch: issuer }));
+      const { checkAndRefreshToken } = await import('@/sse/services/tokenRefresh.js');
+      const renew = () => checkAndRefreshToken('codex', { connectionId: 'fake-id' });
+      const first = await renew();
+      expect(first.refreshGenerations.oauth).toBe(5);
+      const clock = vi.spyOn(Date, 'now');
+      try {
+        clock.mockReturnValue(Date.parse(first.expiresAt) + 1);
+        const second = await renew();
+        expect(issuer).toHaveBeenCalledTimes(2);
+        expect(JSON.parse(issuer.mock.calls[1][1].body).refresh_token === first.refreshToken).toBe(true);
+        expect(second.refreshGenerations.oauth).toBe(6);
+        expect(second.accessToken !== first.accessToken).toBe(true);
+        expect(Date.parse(second.expiresAt)).toBeGreaterThan(Date.now());
+      } finally { clock.mockRestore(); }
+    });
+  }
+  it('refuses stale or uncommitted claims before contacting the issuer again', async () => {
+    const { dedupRefresh, withRefreshAccount } = await import('../../open-sse/services/tokenRefresh/dedup.js');
+    const { updateProviderConnection } = await import('@/lib/db/repos/connectionsRepo.js');
+    const issuer = vi.fn(async () => ({ accessToken: 'fake-access', refreshToken: 'fake-same', expiresIn: 0 }));
+    const first = await dedupRefresh('github', 'fake-same', issuer);
+    const renew = (id, generation) => withRefreshAccount('github', { id, refreshGenerations: { oauth: generation } },
+      () => dedupRefresh('github', 'fake-same', issuer));
+    await expect(renew('fake-id', 5)).rejects.toThrow('claim refused');
+    await updateProviderConnection('fake-id', first);
+    await expect(renew('other-id', 5)).rejects.toThrow('claim refused');
+    await expect(renew('fake-id', 4)).rejects.toThrow('claim refused');
+    db.exec('UPDATE providerConnections SET isActive=0');
+    await expect(renew('fake-id', 5)).rejects.toThrow('claim refused');
+    expect(issuer).toHaveBeenCalledTimes(1);
+  });
   it('carries both generations through the combined refresh dispatch', async () => {
     const issuer = vi.fn(async url => ({ ok: true, json: async () => String(url).includes('copilot')
       ? { token: 'fake-copilot', expires_at: 1900000000 }
