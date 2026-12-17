@@ -140,6 +140,21 @@ describe("Claude Code dispatch", () => {
     expect(body.output_config.effort).toBe(effort);
   });
 
+  it("does not inject suffix effort when native Claude thinking is disabled", async () => {
+    const model = "claude-opus-5-5(xhigh)";
+    const body = {
+      model: `cc/${model}`, messages: [{ role: "user", content: "fixture" }], max_tokens: 128,
+      stream: false, thinking: { type: "disabled" },
+    };
+    await handleChatCore({
+      body, modelInfo: { provider: "claude", model }, credentials: {}, sourceFormatOverride: "claude",
+      clientRawRequest: { body, endpoint: "/v1/v1/messages", headers: { "x-app": "cli" } },
+    });
+    const sent = executeMock.mock.calls.at(-1)[0].body;
+    expect(sent).toMatchObject({ model: "claude-opus-5-5", thinking: { type: "disabled" }, max_tokens: 128 });
+    expect(sent.output_config?.effort).toBeUndefined();
+  });
+
   it("translates OpenAI function tools to Anthropic custom before Claude upstream", async () => {
     const body = {
       model: "cc/claude-opus-5-5",

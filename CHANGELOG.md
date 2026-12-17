@@ -1,7 +1,7 @@
 # v0.5.91-lfenergy.27 (candidate)
 
-- Native Claude requests honor model effort suffixes when the client omits effort. Explicit client effort, structured output and token limits are preserved.
-- Managed OAuth can renew expired grants when a provider retains its refresh token. Model discovery preserves account context and exact expiry.
+- Native passthrough to the `claude` provider maps level suffixes to effort on adaptive models. It skips this mapping when the client supplies effort or disables thinking. The mapping preserves structured output and token limits. Budget-only models and Anthropic-compatible providers are unchanged.
+- Includes the managed OAuth fixes from `.26`: repeat renewal with an unchanged refresh token and model discovery that preserves account context and exact expiry.
 
 # v0.5.91-lfenergy.26 (2026-12-16)
 
