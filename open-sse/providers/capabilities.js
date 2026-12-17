@@ -40,7 +40,8 @@
 
 import { matchPattern } from "./pricing.js";
 import { looksLikeVisionModel } from "./visionPatterns.js";
-import { getModelServiceTier, getModelUpstreamId, splitCodexEffortSuffix } from "../config/providerModels.js";
+import { supportsCodexFastMode } from "./codexChatGptModels.js";
+import { getModelMeta, getModelServiceTier, getModelUpstreamId, splitCodexEffortSuffix } from "../config/providerModels.js";
 
 /**
  * Safe floor — every resolved result is merged over this so consumers
@@ -357,6 +358,7 @@ export const PROVIDER_CAPABILITIES = {
     "gpt-6-sol":                 CODEX_GPT_6_CAPS,
     "gpt-6.1-sol":               CODEX_GPT_6_CAPS,
     "gpt-6.1-sol[1m]":           CODEX_EXTENDED_CAPS,
+    "gpt-6.3-astra":             { ...CODEX_GPT_6_CAPS, contextWindow: 272000 },
     "gpt-6.2-astra":             CODEX_GPT_6_CAPS,
     "gpt-6.2-sol":               CODEX_GPT_6_CAPS,
     "gpt-6.2-astra[1m]":         CODEX_EXTENDED_CAPS,
@@ -951,9 +953,18 @@ function isCommandCodeTextOnly(model) {
 }
 export function getCapabilitiesForModel(provider, model, catalogProvider = provider) {
   if (!model) return { ...DEFAULT_CAPABILITIES };
-  if (["cx", "codex"].includes(provider) && getModelServiceTier("cx", model) === "ultrafast") {
-    model = splitCodexEffortSuffix(getModelUpstreamId("cx", model).replace(/\([^()]+\)\s*$/, "")).model;
+  if (["cx", "codex"].includes(provider)) {
+    if (getModelServiceTier("cx", model) === "ultrafast") {
+      model = splitCodexEffortSuffix(getModelUpstreamId("cx", model).replace(/\([^()]+\)\s*$/, "")).model;
+    } else if (supportsCodexFastMode(model)) {
+      const base = getModelMeta("cx", model)?.fastBaseId || model;
+      return { ...resolveCapabilities(provider, base, catalogProvider), supportsFastMode: true };
+    }
   }
+  return resolveCapabilities(provider, model, catalogProvider);
+}
+
+function resolveCapabilities(provider, model, catalogProvider) {
 
   // Canonical exact lookup strips vendor prefix: "anthropic/claude-opus-4.7" -> "claude-opus-4.7".
   const baseModel = model.includes("/") ? model.split("/").pop() : model;

@@ -1,9 +1,9 @@
-import { withCodexReviewModels } from "../models/helpers.js";
+import { withCodexFastModels } from "../models/helpers.js";
 
 // Codex CLI version seen by OpenAI's backend — single source for the Version /
 // User-Agent identity headers. Bump when the installed codex CLI is upgraded.
-// 0.169.0: codex/models lists gpt-6.2-sol/astra only from 0.166.0 (minimal_client_version, measured 2026-11-17).
-const CODEX_CLI_VERSION = "0.169.0";
+// GPT-6.3 Astra discovery and inference verified with 0.177.1.
+const CODEX_CLI_VERSION = "0.177.1";
 const GPT_6_LITE_THINKING_LEVELS = ["low", "medium", "high", "xhigh", "max"];
 
 export default {
@@ -53,7 +53,8 @@ export default {
       resetCreditsConsumeUrl: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume",
     },
   },
-  models: [
+  models: withCodexFastModels([
+    { id: "gpt-6.3-astra", name: "GPT 6.3 Astra", thinkingLevels: GPT_6_LITE_THINKING_LEVELS },
     { id: "gpt-6.2-sol", name: "GPT 6.2 Sol", responsesLite: true, thinkingLevels: GPT_6_LITE_THINKING_LEVELS },
     { id: "gpt-6.2-sol[1m]", name: "GPT 6.2 Sol (extended context)", upstreamModelId: "gpt-6.2-sol", responsesLite: true, thinkingLevels: GPT_6_LITE_THINKING_LEVELS },
     { id: "gpt-6.2-sol-review", name: "GPT 6.2 Sol Review", upstreamModelId: "gpt-6.2-sol", quotaFamily: "review" },
@@ -85,6 +86,7 @@ export default {
     { id: "gpt-5.6-luna", name: "GPT 5.6 Luna" },
     { id: "gpt-5.6-luna[1m]", name: "GPT 5.6 Luna (extended context)", upstreamModelId: "gpt-5.6-luna" },
     { id: "gpt-5.6-luna-review", name: "GPT 5.6 Luna Review", upstreamModelId: "gpt-5.6-luna", quotaFamily: "review" },
+    { id: "gpt-5.5", name: "GPT 5.5" },
     { id: "gpt-daybreak-blue-latest", name: "GPT Daybreak Blue" },
     { id: "gpt-reserve", name: "GPT Reserve" },
     // Codex CLI's auto-review virtual model. Unlike the "-review" variants above it is not derived
@@ -101,7 +103,7 @@ export default {
     { id: "transcribe", name: "Codex Transcription", kind: "stt", params: ["response_format"], responseFormats: ["json", "text"] },
     // gpt-5.5-image / gpt-5.4-image / gpt-5.3-image removed alongside base models.
     // gpt-5.6-{sol,terra,luna}-image removed: superseded by gpt-6-sol-image.
-  ],
+  ]),
   serviceKinds: ["llm","image","stt"],
   imageConfig: { baseUrl: "https://chatgpt.com/backend-api/codex/images/generations" },
   sttConfig: {

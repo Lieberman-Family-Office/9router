@@ -45,6 +45,7 @@ const withModelCapabilities = (provider, models) => {
 
     return {
       ...model,
+      ...(provider === "codex" ? { supportsFastMode: model.supportsFastMode ?? !!caps.supportsFastMode } : {}),
       contextLength: model.contextLength ?? caps.contextWindow,
       // MiniMax advertises its own output limit per model; without it the
       // generic rule hides the value the catalogue reports.
@@ -93,6 +94,12 @@ const appendCodexReviewModels = (models) => models.flatMap((model) => {
   if (!id) return [];
   const name = model?.display_name || model?.displayName || model?.name || id;
   const normalized = { ...model, id, name };
+  // A catalog default is not an explicit client opt-in.
+  delete normalized.default_service_tier;
+  if (Array.isArray(model.service_tiers) || Array.isArray(model.additional_speed_tiers)) {
+    normalized.supportsFastMode = (Array.isArray(model.service_tiers) && model.service_tiers.some(t => t?.id === "priority"))
+      || (Array.isArray(model.additional_speed_tiers) && model.additional_speed_tiers.includes("fast"));
+  }
   const isChatModel = (model?.type || "llm") !== "image" && !id.toLowerCase().includes("embed");
   if (!isChatModel || id.endsWith("-review")) return [normalized];
   return [
@@ -107,7 +114,11 @@ const appendCodexReviewModels = (models) => models.flatMap((model) => {
   ];
 });
 
-const parseCodexModels = (data) => appendCodexReviewModels(parseOpenAIStyleModels(data));
+const parseCodexModels = (data) => {
+  const models = appendCodexReviewModels(parseOpenAIStyleModels(data));
+  const available = new Set(models.filter(m => m.supportsFastMode !== false).map(m => m.id));
+  return [...models, ...codexProvider.models.filter(m => m.fastBaseId && available.has(m.fastBaseId))];
+};
 
 const createOpenAIModelsConfig = (url) => ({
   url,

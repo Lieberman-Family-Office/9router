@@ -3,30 +3,32 @@
  * OpenAI Platform / Codex-CLI defaults (gpt-5, gpt-5.4, gpt-4o, o3, …) 400 with:
  *   "The '…' model is not supported when using Codex with a ChatGPT account."
  *
- * Allowlist verified live against ChatGPT OAuth (2026-09-26). Registry entries
- * that still 400 (e.g. gpt-5.4) are intentionally omitted.
+ * Fast eligibility: openai/codex codex-rs/models-manager/models.json, 2026-12-16.
+ * Only models advertising priority or the legacy fast speed tier qualify.
  */
-import { getModelServiceTier } from "../config/providerModels.js";
+import { getModelMeta, getModelServiceTier, getModelUpstreamId, splitCodexEffortSuffix } from "../config/providerModels.js";
+import { CODEX_FAST_MODELS } from "./models/helpers.js";
 
 export const CODEX_CHATGPT_DEFAULT_MODEL = "gpt-5.5";
 
-const CODEX_CHATGPT_ALLOWED = new Set([
-  "gpt-6.2-sol",
-  "gpt-6.2-astra",
-  "gpt-6.1-sol",
-  "gpt-6-sol",
-  "gpt-6-astra",
-  "gpt-5.6-sol",
-  "gpt-5.6-terra",
-  "gpt-5.6-luna",
-  "gpt-5.5",
-  "gpt-5.3-codex-spark",
-]);
+const CODEX_CHATGPT_ALLOWED = new Set([...CODEX_FAST_MODELS, "gpt-5.3-codex-spark"]);
 
-/** Strip effort suffix `gpt-6-sol(high)` and `-review` quota variants. */
 function normalizeCodexModelId(model) {
   if (!model || typeof model !== "string") return "";
-  return model.replace(/\(.*\)$/, "").replace(/-review$/, "").trim();
+  const upstream = getModelUpstreamId("cx", model).replace(/\([^()]+\)\s*$/, "");
+  return splitCodexEffortSuffix(upstream).model;
+}
+
+export function isInvalidCodexFastRoute(model) {
+  if (!/-fast(?:$|[-(])/.test(model)) return false;
+  const entry = getModelMeta("cx", model);
+  if (!entry?.fastBaseId) return true;
+  const suffix = model.trim().slice(entry.id.length);
+  return !/^(?:-(?:none|minimal|low|medium|high|xhigh|max)|\((?:none|minimal|low|medium|high|xhigh|max)\))?$/.test(suffix);
+}
+
+export function supportsCodexFastMode(model) {
+  return getModelServiceTier("cx", model) !== "ultrafast" && CODEX_FAST_MODELS.has(normalizeCodexModelId(model));
 }
 
 /**
