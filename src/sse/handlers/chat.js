@@ -42,7 +42,19 @@ import { resolveSmartChoice } from "../services/systemoneRouter.js";
  * Format detection and translation handled by translator
  */
 export async function handleChat(request, clientRawRequest = null) {
-  return runRequestScope(() => handleChatInScope(request, clientRawRequest));
+  const response = await runRequestScope(() => handleChatInScope(request, clientRawRequest));
+  const signal = request.signal;
+  const body = response?.body;
+  if (process.env.NINEROUTER_MANAGED_WORKER === "1" && signal && body) {
+    // Next skips piping an already disconnected response. Cancel only before
+    // a reader takes ownership; once locked, the reader handles disconnects.
+    const cancelUnclaimed = () => {
+      if (!body.locked) body.cancel().catch(() => {});
+    };
+    if (signal.aborted) cancelUnclaimed();
+    else signal.addEventListener("abort", cancelUnclaimed, { once: true });
+  }
+  return response;
 }
 
 async function handleChatInScope(request, clientRawRequest) {
