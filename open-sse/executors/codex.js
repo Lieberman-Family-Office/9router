@@ -6,6 +6,7 @@ import {
   shouldRefreshCredentials,
 } from "../services/oauthCredentialManager.js";
 import { normalizeResponsesInput } from "../translator/formats/responsesApi.js";
+import { ROLE, RESPONSES_ITEM } from "../translator/schema/index.js";
 import { fetchImageAsBase64 } from "../translator/concerns/image.js";
 import { getModelUpstreamId, getModelServiceTier, getProviderModels, splitCodexEffortSuffix } from "../config/providerModels.js";
 import { getThinkingLevels } from "../providers/thinkingLevels.js";
@@ -71,13 +72,15 @@ const RESPONSES_API_ALLOWLIST = new Set([
   // configuration_update lives inside input[] items (not a top-level field).
 ]);
 
-// Convert role=system → role=developer in body.input (keeps content in cacheable prefix)
-function convertSystemToDeveloperRole(body) {
+// Normalize only the cacheable prefix. Later instructions retain their original roles.
+function normalizeInstructionPrefix(body) {
   if (!Array.isArray(body.input)) return;
   for (const item of body.input) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const isSystemMsg = item.role === "system" && (!item.type || item.type === "message");
-    if (isSystemMsg) item.role = "developer";
+    if (item?.type === RESPONSES_ITEM.ADDITIONAL_TOOLS) continue;
+    if (!item || (item.type && item.type !== RESPONSES_ITEM.MESSAGE)) break;
+    if (item.role === ROLE.DEVELOPER) continue;
+    if (item.role !== ROLE.SYSTEM) break;
+    item.role = ROLE.DEVELOPER;
   }
 }
 
@@ -711,8 +714,7 @@ export class CodexExecutor extends BaseExecutor {
       body.input = [{ type: "message", role: "user", content: [{ type: "input_text", text: "..." }] }];
     }
 
-    // Keep system prompts in body.input as role=developer so they stay in the cacheable prefix
-    convertSystemToDeveloperRole(body);
+    normalizeInstructionPrefix(body);
     // Strip server-generated item IDs (rs_/fc_/resp_/msg_) — Codex /responses can't resolve when store=false
     stripStoredItemReferences(body, responsesLite);
     // Flatten function tools + drop unsupported types
