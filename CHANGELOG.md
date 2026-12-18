@@ -1,3 +1,8 @@
+# v0.5.91-lfenergy.28 (candidate)
+
+- Managed chat cancels an unclaimed response body when the HTTP client disconnects before streaming starts. A drain alone does not cancel live streams.
+- Chat Completions to Responses now combines all leading system and developer text in order. Instructions after the conversation starts keep their positions and roles. Codex normalizes only the leading system prefix.
+
 # v0.5.91-lfenergy.27 (candidate)
 
 - Claude replies now use the Responses API format for non-streaming `/v1/responses` requests. Streaming Chat Completions emit `[DONE]` once after Claude's `message_stop`.

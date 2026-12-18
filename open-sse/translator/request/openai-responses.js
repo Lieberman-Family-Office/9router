@@ -341,20 +341,26 @@ export function openaiToOpenAIResponsesRequest(model, body, stream, credentials)
     store: false
   };
 
-  // Extract system message as instructions
-  let hasSystemMessage = false;
-  const messages = body.messages || [];
-
-  for (const msg of messages) {
+  // Only the leading block belongs in instructions. Later guidance must not
+  // move ahead of the user or tool turns it follows.
+  const instructions = [];
+  let inPrefix = true;
+  for (const msg of body.messages || []) {
     if (msg.role === ROLE.SYSTEM || msg.role === ROLE.DEVELOPER) {
-      // Use the first instruction-bearing message as instructions.
-      // OpenAI recommends role="developer" for GPT-5/Codex as the system-level prompt.
-      if (!hasSystemMessage) {
-        result.instructions = extractInstructionsText(msg.content);
-        hasSystemMessage = true;
+      const text = extractInstructionsText(msg.content);
+      if (!text) continue;
+      if (inPrefix) {
+        instructions.push(text);
+      } else {
+        result.input.push({
+          type: RESPONSES_ITEM.MESSAGE,
+          role: msg.role,
+          content: [{ type: RESPONSES_ITEM.INPUT_TEXT, text }],
+        });
       }
-      continue; // Skip instruction messages in input
+      continue;
     }
+    inPrefix = false;
 
     // Convert user/assistant messages to input items
     if (msg.role === ROLE.USER || msg.role === ROLE.ASSISTANT) {
@@ -428,10 +434,7 @@ export function openaiToOpenAIResponsesRequest(model, body, stream, credentials)
     }
   }
 
-  // If no system message, leave instructions empty (will be filled by executor)
-  if (!hasSystemMessage) {
-    result.instructions = "";
-  }
+  result.instructions = instructions.join("\n\n");
 
   // Convert tools format
   if (body.tools && Array.isArray(body.tools)) {

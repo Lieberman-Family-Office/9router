@@ -3,6 +3,7 @@ import { describe, it, expect } from "vitest";
 import "./registerAll.js";
 import { translateRequest } from "../../open-sse/translator/index.js";
 import { FORMATS } from "../../open-sse/translator/formats.js";
+import { CodexExecutor } from "../../open-sse/executors/codex.js";
 
 const R2O = (body) => translateRequest(FORMATS.OPENAI_RESPONSES, FORMATS.OPENAI, "m", body, true, null, null);
 const O2R = (body) => translateRequest(FORMATS.OPENAI, FORMATS.OPENAI_RESPONSES, "m", body, true, null, null);
@@ -56,6 +57,87 @@ describe("OpenAI → Codex Responses (reverse)", () => {
     expect(out.input).toEqual([
       { type: "message", role: "user", content: [{ type: "input_text", text: "Hello" }] },
     ]);
+  });
+
+  it("preserves the entire leading instruction block in order, including repeated text", () => {
+    const out = O2R({ messages: [
+      { role: "system", content: "Base" },
+      { role: "developer", content: [{ type: "text", text: "Project" }, { type: "text", text: "Rules" }] },
+      { role: "system", content: "" },
+      { role: "system", content: "Base" },
+      { role: "user", content: "Question" },
+    ] });
+    expect(out.instructions).toBe("Base\n\nProject\nRules\n\nBase");
+    expect(out.input).toEqual([
+      { type: "message", role: "user", content: [{ type: "input_text", text: "Question" }] },
+    ]);
+  });
+
+  it("keeps later instructions in place with their roles and does not promote conversation text", () => {
+    const out = O2R({ messages: [
+      { role: "developer", content: "First" },
+      { role: "user", content: "user data" },
+      { role: "system", content: "Second" },
+      { role: "assistant", content: null, tool_calls: [
+        { id: "call_one", type: "function", function: { name: "inspect", arguments: "{}" } },
+      ] },
+      { role: "tool", tool_call_id: "call_one", content: "tool data" },
+      { role: "developer", content: [{ type: "text", text: "Third" }] },
+      { role: "user", content: "next" },
+    ] });
+    expect(out.instructions).toBe("First");
+    expect(out.input).toEqual([
+      { type: "message", role: "user", content: [{ type: "input_text", text: "user data" }] },
+      { type: "message", role: "system", content: [{ type: "input_text", text: "Second" }] },
+      { type: "function_call", name: "inspect", arguments: "{}", call_id: "call_one" },
+      { type: "function_call_output", call_id: "call_one", output: "tool data" },
+      { type: "message", role: "developer", content: [{ type: "input_text", text: "Third" }] },
+      { type: "message", role: "user", content: [{ type: "input_text", text: "next" }] },
+    ]);
+  });
+
+  it.each(["high", "xhigh"])("keeps instructions ordered through the Astra %s executor", (effort) => {
+    const model = "gpt-6.3-astra";
+    const translated = translateRequest(FORMATS.OPENAI, FORMATS.OPENAI_RESPONSES, model, {
+      messages: [
+        { role: "system", content: "Base" },
+        { role: "system", content: "Workspace" },
+        { role: "developer", content: "Project" },
+        { role: "user", content: "Question" },
+        { role: "system", content: "Correction" },
+        { role: "developer", content: "Scope" },
+        { role: "user", content: "Continue" },
+      ],
+      reasoning_effort: effort,
+    }, true, {}, "codex");
+    const out = new CodexExecutor().transformRequest(model, translated, true, {});
+    expect(out.instructions).toBe("Base\n\nWorkspace\n\nProject");
+    expect(out.input.map(item => [item.role, item.content[0].text])).toEqual([
+      ["user", "Question"], ["system", "Correction"], ["developer", "Scope"], ["user", "Continue"],
+    ]);
+    expect(out.reasoning.effort).toBe(effort);
+  });
+
+  it("retains Codex prefix normalization without relabeling a later system turn", () => {
+    const model = "gpt-6.3-astra";
+    const input = [
+      { role: "system", content: "Base" },
+      { role: "developer", content: "Project" },
+      { role: "system", content: "More" },
+      { role: "user", content: "Question" },
+      { role: "system", content: "Later" },
+    ];
+    const out = new CodexExecutor().transformRequest(model, { model, input }, true, {});
+    expect(out.input.map(item => item.role)).toEqual(["developer", "developer", "developer", "user", "system"]);
+  });
+
+  it("does not hoist the first instruction when it arrives after a user turn", () => {
+    const out = O2R({ messages: [
+      { role: "user", content: "first" },
+      { role: "developer", content: "late" },
+    ] });
+    expect(out.instructions).toBe("");
+    expect(out.input.map(item => item.role)).toEqual(["user", "developer"]);
   });
 
   // openai-responses.js:13 — clampCallId NOT applied on Responses→Chat; but here Chat→Responses must clamp
