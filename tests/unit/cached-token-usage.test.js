@@ -1,7 +1,17 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { FORMATS } from "../../open-sse/translator/formats.js";
+import { createSSETransformStreamWithLogger } from "../../open-sse/utils/stream.js";
+import { buildOnStreamComplete } from "../../open-sse/handlers/chatCore/streamingHandler.js";
+import { saveRequestUsage } from "@/lib/usageDb.js";
 import { canonicalizeUsage, extractUsage, mergeUsage } from "../../open-sse/utils/usageTracking.js";
 import { calculateCostFromTokens } from "../../open-sse/providers/pricing.js";
 import { buildUsage, toOpenAIUsage } from "../../open-sse/translator/concerns/usage.js";
+
+vi.mock("@/lib/usageDb.js", async (importOriginal) => ({
+  ...await importOriginal(),
+  saveRequestUsage: vi.fn(async () => {}),
+  saveRequestDetail: vi.fn(async () => {}),
+}));
 
 // Canonical convention (single source of truth for storage + cost):
 //   prompt_tokens             = total input INCLUDING cache read + cache creation
@@ -173,6 +183,56 @@ describe("Anthropic streaming usage (message_start carries cache, message_delta 
     expect(merged.prompt_tokens).toBe(100);
     expect(merged.cache_read_input_tokens).toBe(200);
     expect(merged.completion_tokens).toBe(50);
+  });
+});
+
+describe("Claude SSE through Chat Completions to usage storage", () => {
+  it.each([
+    { input: 2, read: 600000, write: 2000, output: 200, expected: 602002 },
+    { input: 4, read: 0, write: 600000, output: 100, expected: 600004 },
+    { input: 0, read: 321, write: 0, output: 8, expected: 321 },
+    { input: 90, read: 0, write: 0, output: 10, expected: 90 },
+    { input: 100, read: 200, write: 30, hour: 20, output: 50, expected: 330 },
+  ])("counts $read reads and $write writes once ($expected prompt)", async ({ input, read, write, hour, output, expected }) => {
+    saveRequestUsage.mockClear();
+    const model = "claude-opus-5-6";
+    const usage = {
+      input_tokens: input, output_tokens: 1,
+      ...(read && { cache_read_input_tokens: read }),
+      ...(write && { cache_creation_input_tokens: write }),
+      ...(hour && { cache_creation: { ephemeral_1h_input_tokens: hour } }),
+    };
+    const events = [
+      { type: "message_start", message: { id: "msg_usage", model, usage } },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: output } },
+      { type: "message_stop" },
+    ];
+    const { onStreamComplete } = buildOnStreamComplete({
+      provider: "claude", model, requestStartTime: Date.now(), body: { model, messages: [] },
+      clientRawRequest: { endpoint: "/v1/chat/completions" }, stream: true,
+    });
+    const transform = createSSETransformStreamWithLogger(
+      FORMATS.CLAUDE, FORMATS.OPENAI, "claude", null, null, model, null, null, onStreamComplete,
+    );
+    const inputStream = new Response(events.map(e => `data: ${JSON.stringify(e)}\n\n`).join(""));
+    const wire = await new Response(inputStream.body.pipeThrough(transform)).text();
+    expect(wire).toContain("[DONE]");
+    expect(saveRequestUsage).toHaveBeenCalledTimes(1);
+    const saved = saveRequestUsage.mock.calls[0][0].tokens;
+    expect(saved).toEqual({
+      prompt_tokens: expected, completion_tokens: output, total_tokens: expected + output,
+      cached_tokens: read, cache_creation_input_tokens: write,
+      ...(hour && { cache_creation_1h_input_tokens: hour }),
+    });
+    expect(canonicalizeUsage(saved)).toEqual(saved);
+    const price = { input: 5, output: 25, cached: 0.5, cache_creation: 6.25 };
+    const hourly = hour ?? 0;
+    expect(calculateCostFromTokens(saved, price)).toBeCloseTo(
+      (input * 5 + read * 0.5 + (write - hourly) * 6.25 + hourly * 10 + output * 25) / 1e6, 12,
+    );
   });
 });
 

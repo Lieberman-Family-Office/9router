@@ -188,7 +188,10 @@ export function canonicalizeUsage(usage) {
   if (usage.cached_tokens === undefined &&
       (usage.cache_read_input_tokens !== undefined || usage.cache_creation_input_tokens !== undefined)) {
     cached = num(usage.cache_read_input_tokens);
-    prompt = prompt + cached + cacheCreation;
+    // The Claude stream translator carries both the raw, exclusive input_tokens
+    // and an inclusive prompt_tokens for OpenAI clients. Fold only the former.
+    // Native extractUsage instead puts the exclusive count in prompt_tokens.
+    prompt = num(usage.input_tokens ?? usage.prompt_tokens) + cached + cacheCreation;
   } else {
     // OpenAI/Gemini path (or already-canonical input): prompt already includes cached_tokens.
     // Mirror the cacheCreation fallback above: buildUsage() only ever emits the

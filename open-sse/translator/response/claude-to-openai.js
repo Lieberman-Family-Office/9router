@@ -41,6 +41,7 @@ export function claudeToOpenAIResponse(chunk, state) {
           completion_tokens: 0,
           total_tokens: promptTokens,
           input_tokens: inputTokens,
+          cache_creation_1h_input_tokens: startUsage.cache_creation?.ephemeral_1h_input_tokens,
           output_tokens: 0
         };
         if (cacheReadTokens > 0) state.usage.cache_read_input_tokens = cacheReadTokens;
@@ -148,6 +149,7 @@ export function claudeToOpenAIResponse(chunk, state) {
           completion_tokens: outputTokens,
           total_tokens: promptTokens + outputTokens,
           input_tokens: inputTokens,
+          cache_creation_1h_input_tokens: chunk.usage.cache_creation?.ephemeral_1h_input_tokens ?? prev.cache_creation_1h_input_tokens,
           output_tokens: outputTokens
         };
 

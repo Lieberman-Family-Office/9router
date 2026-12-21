@@ -1,3 +1,8 @@
+# v0.5.91-lfenergy.29 (candidate)
+
+- Count Claude cache reads and writes once in translated streaming usage and cost estimates. Preserve the one-hour cache write count when the final event only reports output.
+- Historical reconciliation is separate and never runs at startup.
+
 # v0.5.91-lfenergy.28 (candidate)
 
 - Managed chat cancels an unclaimed response body when the HTTP client disconnects before streaming starts. A drain alone does not cancel live streams.
