@@ -31,4 +31,4 @@ jobs:
           node tests/__baseline__/verify-oauth-urls.mjs
           node tests/unit/cli-child-restart.check.mjs
           cd tests
-          node_modules/.bin/vitest run unit/capabilities.test.js unit/gpt-6-context-window.test.js unit/account-fallback-4xx.test.js unit/combo-request-scoped-fallback.test.js unit/managed-credentials.test.js
+          node_modules/.bin/vitest run unit/capabilities.test.js unit/gpt-6-context-window.test.js unit/account-fallback-4xx.test.js unit/combo-request-scoped-fallback.test.js unit/managed-credentials.test.js unit/quota-aware-auth-routing.test.js

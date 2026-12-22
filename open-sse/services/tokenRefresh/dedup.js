@@ -61,6 +61,14 @@ function canRenew(result, oldToken, family) {
   return true;
 }
 
+// A callback returns this only for HTTP 429. We assume the issuer turned the request away
+// before using the token. A 5xx or a lost reply is uncertain and must never return it.
+export const REFUSED = Symbol("refresh refused");
+// ponytail: per process. A restart can retry sooner, which only costs one more 429.
+const REFUSAL_WAIT_MS = 4 * 60_000; // Below the five-minute background tick.
+const refusedUntil = new Map();
+const refusal = () => new Error("Refresh refused by issuer; retry later");
+
 async function managedRefresh(provider, oldToken, fn) {
   if (typeof provider !== "string" || !provider || typeof oldToken !== "string" || !oldToken) {
     throw new Error("Managed refresh requires a token identity");
@@ -76,15 +84,16 @@ async function managedRefresh(provider, oldToken, fn) {
     hash.update(String(bytes.length)).update(":").update(bytes);
   }
   const key = hash.digest("hex");
+  if (refusedUntil.get(key) > Date.now()) throw refusal();
   const owner = randomUUID();
   const db = managed.openRefreshStore(file);
   activeRefreshOperations++;
   const done = managed.beginWork('refresh');
   try {
     db.exec("BEGIN IMMEDIATE");
-    let claimed;
+    let claimed, flight;
     try {
-      const flight = db.prepare("SELECT state,result,generation FROM refresh_flights WHERE key=?").get(key);
+      flight = db.prepare("SELECT owner,state,result,started_at,generation FROM refresh_flights WHERE key=?").get(key);
       let replace = false;
       if (flight?.state === "done") {
         let result;
@@ -106,16 +115,19 @@ async function managedRefresh(provider, oldToken, fn) {
       throw new Error("Refresh claim refused");
     }
     if (!claimed) {
-      const deadline = Date.now() + waitMs;
+      // Count from the claim, so a claim orphaned by a dead worker does not delay every request.
+      const deadline = Math.min(Date.now(), Date.parse(flight.started_at) || 0) + waitMs;
       while (true) {
-        const flight = db.prepare("SELECT state,result,generation FROM refresh_flights WHERE key=?").get(key);
-        if (flight?.state === "done") {
+        const row = db.prepare("SELECT state,result,generation FROM refresh_flights WHERE key=?").get(key);
+        // The owner was refused and undid its claim. A restored result is not a renewal.
+        if (row?.generation !== flight.generation) throw refusal();
+        if (row.state === "done") {
           let result;
-          try { result = JSON.parse(flight.result); } catch { throw new Error("Invalid durable refresh result"); }
-          if (!validResult(result, flight.generation, family)) throw new Error("Invalid durable refresh result");
+          try { result = JSON.parse(row.result); } catch { throw new Error("Invalid durable refresh result"); }
+          if (!validResult(result, row.generation, family)) throw new Error("Invalid durable refresh result");
           return result;
         }
-        if (flight?.state !== "pending") throw new Error("Uncertain refresh requires maintenance recovery");
+        if (row.state !== "pending") throw new Error("Uncertain refresh requires maintenance recovery");
         if (Date.now() >= deadline) throw new Error("Refresh owner unresolved; replay refused");
         await delay(25);
       }
@@ -123,6 +135,16 @@ async function managedRefresh(provider, oldToken, fn) {
     try {
       // The issuer must execute outside every SQLite transaction.
       const response = await fn();
+      if (response === REFUSED) {
+        // Undo only this claim. A restored completed record keeps guarding a reused token.
+        const mine = " WHERE key=? AND owner=? AND state='pending'";
+        if (flight) {
+          db.prepare("UPDATE refresh_flights SET owner=?,state=?,result=?,started_at=?,generation=?" + mine)
+            .run(flight.owner, flight.state, flight.result, flight.started_at, flight.generation, key, owner);
+        } else db.prepare("DELETE FROM refresh_flights" + mine).run(key, owner);
+        refusedUntil.set(key, Date.now() + REFUSAL_WAIT_MS);
+        throw refusal();
+      }
       if (!response || typeof response !== "object" || Array.isArray(response) || response.error ||
           !["accessToken", "apiKey", "token", "copilotToken"].some(field => typeof response[field] === "string" && response[field])) {
         throw new Error("Uncertain issuer outcome");
@@ -149,7 +171,8 @@ async function managedRefresh(provider, oldToken, fn) {
         db.exec("COMMIT");
         return result;
       } catch { db.exec("ROLLBACK"); throw new Error("Durable refresh completion failed"); }
-    } catch {
+    } catch (error) {
+      if (refusedUntil.get(key) > Date.now()) throw error; // Set only after the claim was undone.
       // Keep pending if even the uncertain marker cannot be written. Never reclaim.
       try { db.prepare("UPDATE refresh_flights SET state='uncertain' WHERE key=? AND owner=? AND state='pending'").run(key, owner); } catch {}
       throw new Error("Uncertain refresh requires maintenance recovery");
@@ -160,8 +183,12 @@ async function managedRefresh(provider, oldToken, fn) {
 const REFRESH_RESULT_TTL_MS = 10_000;
 const refreshDedupCache = new Map();
 
-export async function dedupRefresh(provider, oldToken, fn, log) {
-  if (process.env.NINEROUTER_MANAGED_WORKER === "1") return managedRefresh(provider, oldToken, fn);
+export async function dedupRefresh(provider, oldToken, issue, log) {
+  if (process.env.NINEROUTER_MANAGED_WORKER === "1") return managedRefresh(provider, oldToken, issue);
+  const fn = async () => {
+    const result = await issue();
+    return result === REFUSED ? null : result;
+  };
   if (!oldToken) return fn();
   const key = `${provider}:${oldToken}`;
   const hit = refreshDedupCache.get(key);

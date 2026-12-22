@@ -51,6 +51,7 @@ vi.mock("open-sse/services/capacityAdapter.js", () => ({ augmentModelsWithCapaci
 vi.mock("open-sse/utils/bypassHandler.js", () => ({ handleBypassRequest: () => null }));
 const { handleChat } = await import("@/sse/handlers/chat.js");
 const { getProviderCredentials } = await import("@/sse/services/auth.js");
+const { checkAndRefreshToken } = await import("@/sse/services/tokenRefresh.js");
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -62,6 +63,45 @@ beforeEach(() => {
     quotaCacheTtlMs: 45000,
     quotaAwareProviders: ["claude", "codex"],
     fallbackStrategy: "fill-first",
+  });
+});
+
+describe("an expired sign-in that cannot be renewed", () => {
+  const ask = () => handleChat(new Request("http://localhost/v1/responses", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "cx/gpt-6-astra", input: "OK" }),
+  }));
+  const accounts = [1, 2].map(priority => ({ id: `renewal-${priority}`, authType: "oauth", accessToken: "fake", priority }));
+
+  beforeEach(() => {
+    mocks.getSettings.mockResolvedValue({ quotaAwareSelection: false, fallbackStrategy: "fill-first" });
+    mocks.getModelInfo.mockResolvedValue({ provider: "codex", model: "gpt-6-astra" });
+    mocks.getProviderConnections.mockResolvedValue(accounts);
+    mocks.handleChatCore.mockResolvedValue({ success: true, response: new Response("OK") });
+  });
+
+  it("moves the request to the next account and records why", async () => {
+    checkAndRefreshToken.mockRejectedValueOnce(new Error("Uncertain refresh requires maintenance recovery"));
+    const response = await ask();
+    expect(response.status).toBe(200);
+    expect(mocks.handleChatCore).toHaveBeenCalledTimes(1);
+    expect(mocks.handleChatCore.mock.calls[0][0].credentials.connectionId).toBe("renewal-2");
+    expect(mocks.updateProviderConnection).toHaveBeenCalledWith("renewal-1",
+      expect.objectContaining({ testStatus: "unavailable", errorCode: 401 }));
+  });
+
+  it("answers 503 once every account has been tried", async () => {
+    checkAndRefreshToken.mockRejectedValueOnce(new Error("Uncertain")).mockRejectedValueOnce(new Error("Uncertain"));
+    const response = await ask();
+    expect(response.status).toBe(503);
+    expect(checkAndRefreshToken).toHaveBeenCalledTimes(2);
+    expect(mocks.handleChatCore).not.toHaveBeenCalled();
+  });
+
+  it("reports the error when there is no account to exclude", async () => {
+    mocks.getProviderConnections.mockResolvedValue([{ ...accounts[0], id: "noauth" }]);
+    checkAndRefreshToken.mockRejectedValueOnce(new Error("Renewal broke"));
+    await expect(ask()).rejects.toThrow("Renewal broke");
   });
 });
 
