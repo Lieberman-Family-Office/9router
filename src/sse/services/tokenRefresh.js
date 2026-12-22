@@ -25,6 +25,7 @@ import {
   getRefreshLeadMs as _getRefreshLeadMs
 } from "open-sse/services/tokenRefresh.js";
 import {
+  getCredentialExpiryMs,
   refreshProviderCredentials as _refreshProviderCredentials,
   shouldRefreshCredentials as _shouldRefreshCredentials,
 } from "open-sse/services/oauthCredentialManager.js";
@@ -282,7 +283,18 @@ async function checkAndRefreshTokenImpl(provider, credentials, options) {
       lastRefreshAt: creds.lastRefreshAt || null,
     });
 
-    const newCreds = await _refreshProviderCredentials(provider, creds, log);
+    let newCreds = null;
+    try {
+      newCreds = await _refreshProviderCredentials(provider, creds, log);
+    } catch (error) {
+      // Renewal starts well before expiry. Until then the current token still works.
+      if (force || !(getCredentialExpiryMs(creds) > Date.now())) throw error;
+      log.warn("TOKEN_REFRESH", "Renewal failed; using the current token until it expires", {
+        provider,
+        connectionId: creds.connectionId,
+        error: error.message,
+      });
+    }
     if (newCreds?.accessToken || newCreds?.apiKey || newCreds?.copilotToken) {
       const mergedCreds = {
         ...newCreds,

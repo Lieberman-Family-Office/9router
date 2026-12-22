@@ -1,7 +1,7 @@
 import { PROVIDERS, PROVIDER_OAUTH } from "../../config/providers.js";
 import { OAUTH_ENDPOINTS, GITHUB_COPILOT, buildKimiHeaders } from "../../config/appConstants.js";
 import { proxyAwareFetch } from "../../utils/proxyFetch.js";
-import { dedupRefresh, refreshLogger } from "./dedup.js";
+import { dedupRefresh, REFUSED, refreshLogger } from "./dedup.js";
 import { buildExternalIdpRefreshParams } from "../../../src/lib/oauth/kiroExternalIdp.js";
 import { buildKiroIdentityHeaders } from "../../shared/kiroIdentity.js";
 
@@ -118,7 +118,7 @@ export async function refreshAccessToken(provider, refreshToken, credentials, lo
         status: response.status,
         error: errorText,
       });
-      return null;
+      return response.status === 429 ? REFUSED : null;
     }
 
     const tokens = await response.json();
@@ -294,7 +294,7 @@ export async function refreshCodexToken(refreshToken, log) {
           code: failure.code,
           permanent: failure.permanent,
         });
-        return null;
+        return response.status === 429 ? REFUSED : null;
       }
 
       const tokens = await response.json();

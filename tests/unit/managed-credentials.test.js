@@ -202,6 +202,99 @@ describe('managed family generation persistence', () => {
     await expect(renew('fake-id', 5)).rejects.toThrow('claim refused');
     expect(issuer).toHaveBeenCalledTimes(1);
   });
+  describe('a renewal the issuer did not complete', () => {
+    const day = 86400_000;
+    const renewed = { access_token: 'fake-renewed', refresh_token: 'fake-next', expires_in: 864000 };
+    // Due by age for Codex and by expiry lead for Claude. The access token itself still works.
+    async function due(provider, reply) {
+      const expiresAt = new Date(Date.now() + (provider === 'claude' ? 3600_000 : 2 * day)).toISOString();
+      db.prepare('UPDATE providerConnections SET provider=?,data=?').run(provider, JSON.stringify({
+        accessToken: 'fake-current', refreshToken: 'fake-unused', expiresAt,
+        lastRefreshAt: new Date(Date.now() - 9 * day).toISOString() }));
+      const issuer = vi.fn(async () => reply());
+      vi.doMock('undici', async () => ({ ...await vi.importActual('undici'), fetch: issuer }));
+      const { checkAndRefreshToken } = await import('@/sse/services/tokenRefresh.js');
+      return { issuer, expiresAt, renew: options => checkAndRefreshToken(provider, { connectionId: 'fake-id' }, options) };
+    }
+    const flights = () => {
+      const store = managed.openRefreshStore(process.env.NINEROUTER_HOTSWAP_REFRESH_DB);
+      try { return store.prepare('SELECT owner,state,result,started_at,generation FROM refresh_flights').all(); } finally { store.close(); }
+    };
+
+    it.each(['codex', 'claude'])('%s: a 429 keeps the current token, waits, then renews', async provider => {
+      let reply = () => new Response('slow down', { status: 429 });
+      const { issuer, renew } = await due(provider, () => reply());
+      expect((await renew()).accessToken).toBe('fake-current');
+      expect(flights()).toEqual([]);
+      reply = () => Response.json(renewed);
+      expect((await renew()).accessToken).toBe('fake-current');
+      await expect(renew({ force: true })).rejects.toThrow('refused by issuer');
+      expect(issuer).toHaveBeenCalledTimes(1);
+      const later = Date.now() + 5 * 60_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+      try { expect((await renew()).accessToken).toBe('fake-renewed'); } finally { clock.mockRestore(); }
+      expect(issuer).toHaveBeenCalledTimes(2);
+      expect(flights().map(row => row.state)).toEqual(['done']);
+    });
+
+    it.each([
+      ['server error', () => new Response('busy', { status: 503 })],
+      ['lost reply', () => { throw new Error('socket closed'); }],
+      ['used token', () => Response.json({ error: { code: 'refresh_token_reused' } }, { status: 401 })],
+    ])('%s: never sends the token again and serves until expiry', async (_name, reply) => {
+      const { issuer, expiresAt, renew } = await due('codex', reply);
+      expect((await renew()).accessToken).toBe('fake-current');
+      expect((await renew()).accessToken).toBe('fake-current');
+      await expect(renew({ force: true })).rejects.toThrow('Uncertain');
+      expect(flights().map(row => row.state)).toEqual(['uncertain']);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(expiresAt));
+      try { await expect(renew()).rejects.toThrow('Uncertain'); } finally { clock.mockRestore(); }
+      expect(issuer).toHaveBeenCalledTimes(1);
+    });
+
+    it('a 429 restores the completed record that guards a reused token', async () => {
+      const { dedupRefresh, withRefreshAccount, REFUSED } = await import('../../open-sse/services/tokenRefresh/dedup.js');
+      const { updateProviderConnection } = await import('@/lib/db/repos/connectionsRepo.js');
+      const first = await dedupRefresh('github', 'fake-same', async () => ({ accessToken: 'fake-access', refreshToken: 'fake-same', expiresIn: 0 }));
+      await updateProviderConnection('fake-id', first);
+      const before = flights();
+      let answer;
+      const owner = withRefreshAccount('github', { id: 'fake-id', refreshGenerations: { oauth: 5 } },
+        () => dedupRefresh('github', 'fake-same', () => new Promise(resolve => { answer = resolve; })));
+      // A second worker must learn of the refusal, not receive the old result as a renewal.
+      const waiter = dedupRefresh('github', 'fake-same', () => { throw new Error('must not send'); });
+      answer(REFUSED);
+      await Promise.all([owner, waiter].map(refresh => expect(refresh).rejects.toThrow('refused by issuer')));
+      expect(flights()).toEqual(before);
+    });
+
+    it.each(['2020-01-01T00:00:00.000Z', 'unreadable'])('a claim orphaned at %s does not hold each request for the full wait', async started => {
+      const { dedupRefresh, REFUSED } = await import('../../open-sse/services/tokenRefresh/dedup.js');
+      let answer;
+      const dead = dedupRefresh('codex', 'fake-orphan', () => new Promise(resolve => { answer = resolve; }));
+      const store = managed.openRefreshStore(process.env.NINEROUTER_HOTSWAP_REFRESH_DB);
+      store.prepare('UPDATE refresh_flights SET started_at=?').run(started);
+      store.close();
+      // The default wait is 30 seconds, beyond this test's timeout.
+      await expect(dedupRefresh('codex', 'fake-orphan', () => { throw new Error('must not send'); })).rejects.toThrow('unresolved');
+      answer(REFUSED);
+      await expect(dead).rejects.toThrow('refused by issuer');
+    });
+
+    it('reads every stored expiry format before giving up on a valid token', async () => {
+      const { renew } = await due('codex', () => new Response('busy', { status: 503 }));
+      db.prepare('UPDATE providerConnections SET data=?').run(JSON.stringify({ accessToken: 'fake-current',
+        refreshToken: 'fake-unused', tokenExpiresAt: Math.floor((Date.now() + 2 * day) / 1000) }));
+      expect((await renew()).accessToken).toBe('fake-current');
+    });
+
+    it('an unmanaged refresh still reports a 429 as null', async () => {
+      delete process.env.NINEROUTER_MANAGED_WORKER;
+      const { dedupRefresh, REFUSED } = await import('../../open-sse/services/tokenRefresh/dedup.js');
+      expect(await dedupRefresh('codex', 'fake-unmanaged', async () => REFUSED)).toBeNull();
+      expect(await dedupRefresh('codex', '', async () => REFUSED)).toBeNull();
+    });
+  });
   it('carries both generations through the combined refresh dispatch', async () => {
     const issuer = vi.fn(async url => ({ ok: true, json: async () => String(url).includes('copilot')
       ? { token: 'fake-copilot', expires_at: 1900000000 }

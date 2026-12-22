@@ -370,7 +370,21 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest, request, 
     }
 
     // Account selection shown in the unified "▶" line (acc:...)
-    const refreshedCredentials = await checkAndRefreshToken(provider, credentials);
+    let refreshedCredentials;
+    try {
+      refreshedCredentials = await checkAndRefreshToken(provider, credentials);
+    } catch (error) {
+      // No usable token for this account now. Another account may still serve.
+      const reason = "Token renewal failed";
+      const { shouldFallback } = await markAccountUnavailable(credentials.connectionId, HTTP_STATUS.UNAUTHORIZED, reason, provider, model);
+      if (!shouldFallback) throw error;
+      log.warn("FALLBACK", `⇄ ACC:${credentials.connectionName} ${error.message} → NEXT ACCOUNT`);
+      excludeConnectionIds.add(credentials.connectionId);
+      lastError = reason;
+      lastStatus = HTTP_STATUS.SERVICE_UNAVAILABLE; // A 401 would blame the client's own key.
+      lastHeaders = null;
+      continue;
+    }
 
     // Ensure real project ID is available for providers that need it (P0 fix: cold miss)
     if ((provider === "antigravity" || provider === "gemini-cli") && !refreshedCredentials.projectId) {
