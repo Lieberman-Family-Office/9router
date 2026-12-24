@@ -310,6 +310,8 @@ function restoreEtag() {
 }
 
 // Schedule the recurring sync. Disable entirely with MODEL_CATALOG_SYNC=off.
+// Syncs count as `persistence`, never `background`: the production refresh alarm
+// reads `background` as the token scheduler. Drain waits for both.
 export function startModelCatalogSync() {
   if (timer) return;
   if (String(process.env.MODEL_CATALOG_SYNC || "").toLowerCase() === "off") return;
@@ -317,7 +319,7 @@ export function startModelCatalogSync() {
 
   const schedule = (delay) => {
     timer = setTimeout(async () => {
-      const result = managed.isActiveSlot() && await managed.trackWork("background", syncModelCatalog);
+      const result = managed.isActiveSlot() && await managed.trackWork("persistence", syncModelCatalog);
       schedule(result ? SYNC_INTERVAL_MS : RETRY_DELAY_MS);
     }, delay);
     timer.unref?.();
@@ -413,7 +415,7 @@ async function syncProvider(provider, force, background) {
 
 export function getProviderCatalog(provider, force = false, background = false) {
   if (pool.pending.has(provider)) return pool.pending.get(provider);
-  const task = managed.trackWork("background", () => syncProvider(provider, force, background)).catch((error) => {
+  const task = managed.trackWork("persistence", () => syncProvider(provider, force, background)).catch((error) => {
     console.warn("[modelCatalog] could not load catalog", provider, error.name);
     pool.retryAfter.set(provider, Date.now() + RETRY_DELAY_MS);
     return { models: [], warning: "Could not load models." };

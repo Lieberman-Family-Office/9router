@@ -199,7 +199,7 @@ describe('managed family generation persistence', () => {
     let inFlight;
     const transport = vi.fn(async () => {
       active.mockReturnValue(false);
-      inFlight = managed.workState().background;
+      inFlight = { ...managed.workState() };
       return Response.json({ models: [{ slug: 'fixture-model' }] });
     });
     vi.doMock('undici', async () => ({ ...await vi.importActual('undici'), fetch: transport }));
@@ -208,10 +208,30 @@ describe('managed family generation persistence', () => {
       await getProviderCatalog('codex', true, true);
       await getProviderCatalog('codex', true, true);
       expect(transport).toHaveBeenCalledTimes(1);
-      expect(inFlight).toBeGreaterThan(0);
-      expect(managed.workState().background).toBe(0);
+      // The refresh alarm reads `background` as the token scheduler. Drain still waits for `persistence`.
+      expect(inFlight.persistence).toBeGreaterThan(0);
+      expect(inFlight.background).toBe(0);
+      expect(managed.workState().persistence).toBe(0);
       expect(db.prepare("SELECT value FROM kv WHERE scope='providerModels'").get()).toBeUndefined();
     } finally { active.mockRestore(); }
+  });
+  it('keeps the daily model catalog download out of the token scheduler counter', async () => {
+    const { default: runtime } = await import('@/lib/db/managed.cjs');
+    const { startModelCatalogSync } = await import('@/lib/modelCatalog/sync.js');
+    const active = vi.spyOn(runtime, 'isActiveSlot').mockReturnValue(true);
+    let inFlight;
+    const transport = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      inFlight = { ...managed.workState() };
+      return new Response(null, { status: 503 });
+    });
+    vi.useFakeTimers();
+    try {
+      startModelCatalogSync();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect([inFlight.persistence, inFlight.background]).toEqual([1, 0]);
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); transport.mockRestore(); active.mockRestore(); }
+    await vi.waitFor(() => expect(managed.workState().persistence).toBe(0));
   });
   it('refuses stale or uncommitted claims before contacting the issuer again', async () => {
     const { dedupRefresh, withRefreshAccount } = await import('../../open-sse/services/tokenRefresh/dedup.js');
