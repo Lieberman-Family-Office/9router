@@ -11,6 +11,8 @@ export const CLAUDE_EVENT = {
 // Anthropic content_block_delta delta types.
 export const CLAUDE_DELTA = {
   TEXT: "text_delta",
+  THINKING: "thinking_delta",
+  SIGNATURE: "signature_delta",
   INPUT_JSON: "input_json_delta",
 };
 

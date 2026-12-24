@@ -4,7 +4,7 @@ import {
   openaiToOpenAIResponsesRequest,
 } from "../../open-sse/translator/request/openai-responses.js";
 import { openaiToOpenAIResponsesResponse } from "../../open-sse/translator/response/openai-responses.js";
-import { initState } from "../../open-sse/translator/index.js";
+import { initState, responsesToolCalls, translateRequest } from "../../open-sse/translator/index.js";
 import { FORMATS } from "../../open-sse/translator/formats.js";
 
 describe("async tool calling field preservation", () => {
@@ -46,6 +46,21 @@ describe("async tool calling field preservation", () => {
     });
     expect(out._asyncToolNames).toEqual(["get_weather", "slow_exec"]);
     expect(out._customToolNames).toEqual(["slow_exec"]);
+  });
+
+  it("restores async custom tools after a Claude pivot, including provider spellings", () => {
+    const out = translateRequest(FORMATS.OPENAI_RESPONSES, FORMATS.CLAUDE, "test", {
+      input: "hello",
+      _asyncToolNames: ["spoofed"],
+      tools: [{ type: "namespace", name: "functions", tools: [{ type: "custom", name: "exec", async: true }] }],
+    });
+    const alias = out.tools[0].name;
+    expect(out._asyncToolNames).toEqual([alias]);
+    for (const name of [alias, "functions.exec", "exec"]) {
+      const call = { id: "call_1", function: { name, arguments: '{"input":"pwd"}' } };
+      expect(responsesToolCalls([call], out._customToolNames, out._toolNameMap, out._asyncToolNames))
+        .toMatchObject([{ type: "custom_tool_call", namespace: "functions", name: "exec", async: true, input: "pwd" }]);
+    }
   });
 
   it("keeps async:true on Chat→Responses function tools", () => {

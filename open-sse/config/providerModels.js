@@ -1,4 +1,5 @@
 import REGISTRY from "../providers/registry/index.js";
+import { CODEX_PERSISTENT } from "../providers/registry/codex.js";
 // PROVIDER_MODELS now built from providers/registry (transport + models co-located)
 import { PROVIDER_MODELS } from "../providers/index.js";
 import { modelQuotaFamily, modelStrip, modelTargetFormat, modelSupportedFormats, modelParams, normalizeModelId, isRemovedModel } from "../providers/models/schema.js";
@@ -148,12 +149,14 @@ export function getModelUpstreamId(aliasOrId, modelId, clientBody = null) {
 
   // Look for tiered variant first if a tier was requested (e.g. gemini-3.8-flash-high)
   const tierHit = level ? findTierEntry(models, baseId, level, aliasOrId) : null;
-  const tier = tierHit?.tier || (TIER_FALLBACKS[level]?.at(-1) ?? level);
   const found = tierHit?.entry || findModel(models, baseId, aliasOrId);
   const resolvedId = found?.upstreamModelId || found?.id;
   if (resolvedId) {
     const presetMatch = resolvedId.match(/\([^()]+\)\s*$/);
     const presetSuffix = presetMatch?.[0] || "";
+    const presetTier = presetSuffix ? presetSuffix.slice(1, -1).trim().toLowerCase() : "";
+    const fallbacks = TIER_FALLBACKS[level];
+    const tier = tierHit?.tier || (presetTier && fallbacks?.includes(presetTier) ? presetTier : (fallbacks?.at(-1) ?? level));
     const resolvedBase = presetSuffix ? resolvedId.slice(0, presetMatch.index).trim() : resolvedId;
     const hyphenEffort = ["cx", "codex"].includes(aliasOrId) && typeof baseId === "string" ? splitCodexEffortSuffix(baseId).effort : null;
     const tierSuffix = presetSuffix && tier ? `(${tier})` : presetSuffix;
@@ -181,9 +184,13 @@ export function getModelServiceTier(aliasOrId, modelId) {
   return findModel(PROVIDER_MODELS[aliasOrId], modelId, aliasOrId)?.serviceTier || null;
 }
 
+const CODEX_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max", CODEX_PERSISTENT.level]);
+
 export function splitCodexEffortSuffix(modelId) {
-  const match = /-(none|minimal|low|medium|high|xhigh|max)$/.exec(modelId);
-  return { model: match ? modelId.slice(0, match.index) : modelId, effort: match?.[1] || null };
+  const match = /(?:-([a-z]+)|\(([a-z]+)\))$/.exec(modelId);
+  const effort = match?.[1] || match?.[2];
+  if (!CODEX_EFFORTS.has(effort)) return { model: modelId, effort: null };
+  return { model: modelId.slice(0, match.index), effort };
 }
 
 export function getModelQuotaFamily(aliasOrId, modelId) {

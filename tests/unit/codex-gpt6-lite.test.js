@@ -7,10 +7,48 @@ import { getPricingForModel } from "../../open-sse/providers/pricing.js";
 import { getThinkingLevels } from "../../open-sse/providers/thinkingLevels.js";
 import * as proxyFetchModule from "../../open-sse/utils/proxyFetch.js";
 
+vi.mock("../../src/lib/db/repos/thinkingRepo.js", () => ({ readThinking: () => null, writeThinking: vi.fn() }));
+
 const credentials = { connectionId: "fixture", accessToken: "fixture-token" };
 afterEach(() => vi.restoreAllMocks());
 
-describe("Codex GPT-6 Sol/Luna transport", () => {
+describe("Codex GPT-6 Responses Lite transport", () => {
+  it.each([
+    ["gpt-6.3-astra", 272000, undefined],
+    ["gpt-6.3-astra-fast", 272000, "priority"],
+    ["gpt-6.3-astra[1m]", 872000, undefined],
+    ["gpt-6.3-astra[1m]-fast", 872000, "priority"],
+  ])("keeps Persistent, context and tier on %s", (model, contextWindow, tier) => {
+    const executor = new CodexExecutor();
+    for (const suffix of ["(persistent)", "-persistent"]) {
+      const id = model + suffix;
+      expect(getThinkingLevels("codex", id)).toContain("persistent");
+      expect(getCapabilitiesForModel("cx", id)).toMatchObject({ contextWindow, maxOutput: 128000, supportsFastMode: true });
+      const tool = { type: "function", name: "run", async: true, strict: false, parameters: { type: "object" } };
+      const body = executor.transformRequest(id, { model: id, input: "hello", tools: [tool] }, true, credentials);
+      expect(body.model).toBe("gpt-6.3-astra");
+      expect(body.reasoning).toEqual({ effort: "disabled", context: "all_turns" });
+      expect(body.service_tier).toBe(tier);
+      expect(body.input[0]).toMatchObject({ type: "additional_tools", tools: [{ name: "run", async: true, strict: false }] });
+      expect(executor.buildHeaders(credentials, true, null, id, body)["x-openai-internal-codex-responses-lite"]).toBe("true");
+    }
+  });
+
+  it("retries rejected encrypted history once without losing Fast or Persistent", async () => {
+    const model = "gpt-6.3-astra-fast(persistent)";
+    const encrypted = "gAAAA" + "a".repeat(93);
+    const input = [{ type: "reasoning", encrypted_content: encrypted, summary: [] }, { role: "user", content: "hello" }];
+    const fetchMock = vi.spyOn(proxyFetchModule, "proxyAwareFetch").mockImplementation(async () =>
+      Response.json({ error: { code: "invalid_encrypted_content" } }, { status: 400 }));
+    const { response } = await new CodexExecutor().execute({ model, body: { model, input }, stream: true, credentials });
+    expect(response.status).toBe(400);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [first, retry] = fetchMock.mock.calls.map(([, opts]) => JSON.parse(opts.body));
+    expect(first.input).toContainEqual(input[0]);
+    expect(retry.input).toEqual(first.input.filter(item => item.type !== "reasoning"));
+    expect(retry).toMatchObject({ model: "gpt-6.3-astra", service_tier: "priority", reasoning: { effort: "disabled" } });
+  });
+
   it.each(["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna"])("lists %s with Codex capabilities", (model) => {
     const entry = getModelsByProviderId("codex").find((item) => item.id === model);
     expect(entry?.responsesLite).toBe(true);
@@ -50,7 +88,7 @@ describe("Codex GPT-6 Sol/Luna transport", () => {
     const headers = executor.buildHeaders(credentials, true, null, "gpt-6.1-terra");
 
     expect(headers["x-openai-internal-codex-responses-lite"]).toBe("true");
-    expect(body.reasoning).toEqual({ effort: "max", context: "all_turns" });
+    expect(body.reasoning).toEqual({ effort: "low", context: "all_turns" });
   });
 
   it("uses official OpenAI Standard pricing for GPT-6", () => {
@@ -201,12 +239,12 @@ describe("Codex GPT-6 Sol/Luna transport", () => {
     expect(body.reasoning.context).toBe("all_turns");
   });
 
-  it("maps GPT-6.1 Sol's Codex-only ultra effort to max", () => {
+  it("does not promote unsupported GPT-6.1 Sol ultra effort to max", () => {
     const body = new CodexExecutor().transformRequest("gpt-6.1-sol", {
       model: "gpt-6.1-sol", input: "hello", reasoning: { effort: "ultra" },
     }, true, credentials);
 
-    expect(body.reasoning).toEqual({ effort: "max", context: "all_turns" });
+    expect(body.reasoning).toEqual({ effort: "low", context: "all_turns" });
   });
 
   it("sends the Lite shape and header in the actual outbound request", async () => {

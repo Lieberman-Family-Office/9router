@@ -155,7 +155,7 @@ describe("chatCore provider session forwarding", () => {
       fileURLToPath(new URL("../../open-sse/handlers/chatCore.js", import.meta.url)),
       "utf8",
     );
-    const calls = [...source.matchAll(/executor\.execute\(\{([\s\S]*?)\}\)/g)].map((match) => match[1]);
+    const calls = [...source.matchAll(/executor\.execute\(\{([\s\S]*?)^\s*\}\);/gm)].map((match) => match[1]);
 
     expect(calls).toHaveLength(2);
     for (const call of calls) {
@@ -199,7 +199,7 @@ describe("upstream stop sequences", () => {
     expect(result.response.status).toBe(200);
     expect(fetchMock).toHaveBeenCalledOnce();
     const [url, request] = fetchMock.mock.calls[0];
-    if (provider === "opencode-go") expect(url).toBe(TRANSPORTS[0].baseUrl);
+    if (provider === "opencode-go") expect(url).toBe(TRANSPORTS[rejectsStop ? 2 : 0].baseUrl);
     const sent = JSON.parse(request.body);
     expect(sent.messages).toEqual([{ role: "user", content: "say hello" }]);
     if (rejectsStop) expect(sent).not.toHaveProperty("stop");

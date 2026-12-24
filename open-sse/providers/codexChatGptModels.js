@@ -8,6 +8,7 @@
  */
 import { getModelMeta, getModelServiceTier, getModelUpstreamId, splitCodexEffortSuffix } from "../config/providerModels.js";
 import { CODEX_FAST_MODELS } from "./models/helpers.js";
+import { CODEX_PERSISTENT } from "./registry/codex.js";
 
 export const CODEX_CHATGPT_DEFAULT_MODEL = "gpt-5.5";
 
@@ -23,8 +24,8 @@ export function isInvalidCodexFastRoute(model) {
   if (!/-fast(?:$|[-(])/.test(model)) return false;
   const entry = getModelMeta("cx", model);
   if (!entry?.fastBaseId) return true;
-  const suffix = model.trim().slice(entry.id.length);
-  return !/^(?:-(?:none|minimal|low|medium|high|xhigh|max)|\((?:none|minimal|low|medium|high|xhigh|max)\))?$/.test(suffix);
+  const { model: base, effort } = splitCodexEffortSuffix(model.trim());
+  return base !== entry.id || (effort === CODEX_PERSISTENT.level && !entry.thinkingLevels?.includes(effort));
 }
 
 export function supportsCodexFastMode(model) {

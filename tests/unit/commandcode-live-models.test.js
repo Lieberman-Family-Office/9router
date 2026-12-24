@@ -44,7 +44,10 @@ stub.catalog = {
   ],
 };
 
-beforeEach(() => {
+beforeEach(async () => {
+  const { deleteProviderConnectionsByProvider } = await import("@/lib/db/repos/connectionsRepo.js");
+  await deleteProviderConnectionsByProvider("commandcode");
+  globalThis.__routerCatalogPool.retryAfter.delete("commandcode");
   stub.mode = "ok";
   stub.calls.length = 0;
   // Install AFTER the route import: open-sse/utils/proxyFetch.js assigns
@@ -167,6 +170,7 @@ describe("CommandCode catalog — failure handling", () => {
 
 describe("GET /v1/models — the gateway advertises the live catalog", () => {
   it("replaces the static registry list for the cmc alias", async () => {
+    await seedCommandCode("gateway");
     const { buildModelsList } = await import("@/app/api/v1/models/route.js");
     const ids = (await buildModelsList(["llm"])).map((m) => m.id);
     expect(ids).toContain("cmc/claude-sonnet-5-5");

@@ -7,6 +7,11 @@ vi.mock("@/lib/localDb", () => ({
   getCustomModels: async () => [],
   getModelAliases: async () => ({}),
 }));
+vi.mock("@/lib/db/repos/connectionsRepo.js", () => ({
+  getProviderConnections: async () => [db.connection],
+  readProviderCatalogs: async () => new Map(),
+  saveProviderCatalog: async () => true,
+}));
 vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: async () => ({}) }));
 vi.mock("@/models", () => ({ getProviderConnectionById: async () => db.connection }));
 

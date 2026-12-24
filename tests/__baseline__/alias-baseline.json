@@ -143,7 +143,9 @@
     "qwencloud": "qwencloud",
     "qwen-cloud": "qwencloud",
     "gaip": "google-ai-plan",
-    "google-ai-plan": "google-ai-plan"
+    "google-ai-plan": "google-ai-plan",
+    "cgt": "chatgpt",
+    "chatgpt": "chatgpt"
   },
   "idToAlias": {
     "agnes": "agnes",
@@ -170,6 +172,7 @@
     "byteplus": "byteplus",
     "cartesia": "cartesia",
     "cerebras": "cerebras",
+    "chatgpt": "cgt",
     "chatgpt-web": "chatgpt-web",
     "chutes": "chutes",
     "claude": "cc",
@@ -319,6 +322,7 @@
     "cbcn",
     "cc",
     "cerebras",
+    "cgt",
     "chatgpt-web",
     "cl",
     "clinepass",

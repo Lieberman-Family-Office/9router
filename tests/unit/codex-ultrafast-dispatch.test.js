@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
 
 const mocks = vi.hoisted(() => ({ transport: vi.fn(), details: vi.fn(), accounts: [], settings: {}, aliases: {}, combos: {} }));
+vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({ getApiKeyByKey: async () => null }));
 vi.mock("@/lib/localDb", () => ({
   getProviderConnections: async ({ isActive } = {}) => mocks.accounts.filter(account => isActive === undefined || account.isActive === isActive),
   getSettings: async () => mocks.settings,
@@ -84,7 +85,19 @@ it.each(["cx/gpt-6.3-astra-fast(high)", "fast-combo"])('dispatches %s at priorit
   });
 });
 
-it.each(["gpt-reserve-fast", "gpt-6.3-astra-fast(bogus)", "gpt-6.3-astra-fast-fast"])('rejects invalid Fast route %s without remapping', async id => {
+it.each(["gpt-6.3-astra-fast(persistent)", "gpt-6.3-astra[1m]-fast-persistent"])('dispatches Persistent on %s with Responses Lite', async id => {
+  const response = await post({ model: `cx/${id}`, input: "OK", stream: true });
+  expect(response.status).toBe(200);
+  await response.text();
+  expect(mocks.transport).toHaveBeenCalledTimes(1);
+  const options = mocks.transport.mock.calls[0][1];
+  expect(options.headers["x-openai-internal-codex-responses-lite"]).toBe("true");
+  expect(JSON.parse(options.body)).toMatchObject({
+    model: "gpt-6.3-astra", service_tier: "priority", reasoning: { effort: "disabled", context: "all_turns" },
+  });
+});
+
+it.each(["gpt-reserve-fast", "gpt-6.3-astra-fast(bogus)", "gpt-6.3-astra-fast-fast", "gpt-6.2-sol-fast(persistent)", "gpt-6.2-sol-fast-persistent", "gpt-6.3-astra-fast-high(persistent)"])('rejects invalid Fast route %s without remapping', async id => {
   const response = await post({ model: `cx/${id}`, input: "OK", stream: true });
   expect(response.status).toBe(400);
   expect(mocks.transport).not.toHaveBeenCalled();
@@ -185,7 +198,7 @@ it("review: refuses redirects on the dedicated Codex request only", async () => 
   expect(mocks.transport.mock.calls[1][1].redirect).toBeUndefined();
 });
 
-it.each(["-high-high", "()", "(bogus)", " -high", " (bogus)", "\t-xhigh"])("refuses malformed dedicated suffix %s before upstream dispatch", async suffix => {
+it.each(["-high-high", "()", "(bogus)", "-persistent", "(persistent)", " -high", " (bogus)", "\t-xhigh"])("refuses malformed dedicated suffix %s before upstream dispatch", async suffix => {
   const response = await post({ model: `cx/gpt-6-astra-ultrafast${suffix}`, input: "OK", stream: true });
   expect(response.status).toBe(400);
   expect(mocks.transport).not.toHaveBeenCalled();

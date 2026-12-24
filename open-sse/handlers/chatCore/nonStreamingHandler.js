@@ -1,6 +1,6 @@
 import { FORMATS } from "../../translator/formats.js";
 import managed from "../../../src/lib/db/managed.cjs";
-import { needsTranslation } from "../../translator/index.js";
+import { needsTranslation, responsesToolCalls } from "../../translator/index.js";
 import { openAICompletionToClaudeMessage } from "../../translator/concerns/claudeMessage.js";
 import { ollamaBodyToOpenAI } from "../../translator/response/ollama-to-openai.js";
 import { addBufferToUsage, filterUsageForFormat } from "../../utils/usageTracking.js";
@@ -14,24 +14,9 @@ import { appendRequestLog, saveRequestDetail } from "@/lib/usageDb.js";
 import { decloakToolNames } from "../../utils/claudeCloaking.js";
 import { restoreToolNames } from "../../utils/opencodeFingerprint.js";
 import { CLAUDE_STOP, OPENAI_FINISH, ROLE, RESPONSES_ITEM, RESPONSES_STATUS, RESPONSES_INCOMPLETE_REASON } from "../../translator/schema/index.js";
+import { RESPONSES_NAMESPACES } from "../../translator/schema/blocks.js";
 
-/**
- * Convert an OpenAI Chat Completions non-streaming response body into the
- * OpenAI Responses API shape. Used when a Responses-format client (e.g. Codex)
- * is routed to a Chat Completions upstream and `stream:false` — the streaming
- * path already emits Responses events, but the JSON path returned a raw
- * `chat.completion` body, so tool_calls were invisible to Responses clients.
- */
-function extractCustomToolInput(argumentsValue) {
-  const argumentsText = typeof argumentsValue === "string" ? argumentsValue : JSON.stringify(argumentsValue || {});
-  try {
-    const parsed = JSON.parse(argumentsText);
-    if (parsed && typeof parsed === "object" && typeof parsed.input === "string") return parsed.input;
-  } catch { /* raw freeform input */ }
-  return argumentsText;
-}
-
-function openAICompletionToResponses(responseBody, customToolNames = null, asyncToolNames = null) {
+function openAICompletionToResponses(responseBody, customToolNames, toolNameMap, asyncToolNames) {
   const choice = responseBody?.choices?.[0];
   if (!choice) return responseBody;
 
@@ -57,22 +42,7 @@ function openAICompletionToResponses(responseBody, customToolNames = null, async
     });
   }
 
-  // tool_calls → function_call/custom_tool_call items (Responses-native tool shape).
-  for (const tc of message.tool_calls || []) {
-    const fn = tc.function || {};
-    const custom = customToolNames?.has(fn.name);
-    const isAsync = asyncToolNames?.has(fn.name);
-    output.push({
-      type: custom ? RESPONSES_ITEM.CUSTOM_TOOL_CALL : RESPONSES_ITEM.FUNCTION_CALL,
-      id: `${custom ? "ctc" : "fc"}_${tc.id || ""}`,
-      call_id: tc.id || "",
-      name: fn.name || "",
-      ...(custom
-        ? { input: extractCustomToolInput(fn.arguments) }
-        : { arguments: typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments || {}) }),
-      ...(isAsync ? { async: true } : {}),
-    });
-  }
+  output.push(...responsesToolCalls(message.tool_calls, customToolNames, toolNameMap, asyncToolNames));
 
   const usage = responseBody.usage || {};
   const status = choice.finish_reason === "tool_calls" ? "completed" : (choice.finish_reason === "stop" ? "completed" : (choice.finish_reason || "completed"));
@@ -94,9 +64,9 @@ function openAICompletionToResponses(responseBody, customToolNames = null, async
   };
 }
 
-function finishClaudeTranslation(chat, sourceFormat, customToolNames, asyncToolNames) {
+function finishClaudeTranslation(chat, sourceFormat, customToolNames, toolNameMap, asyncToolNames) {
   if (sourceFormat !== FORMATS.OPENAI_RESPONSES) return chat;
-  const response = openAICompletionToResponses(chat, customToolNames, asyncToolNames);
+  const response = openAICompletionToResponses(chat, customToolNames, toolNameMap, asyncToolNames);
   switch (response.status) {
     case CLAUDE_STOP.STOP_SEQUENCE:
       return { ...response, status: RESPONSES_STATUS.COMPLETED };
@@ -111,12 +81,17 @@ function finishClaudeTranslation(chat, sourceFormat, customToolNames, asyncToolN
   }
 }
 
-export function translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames = null, asyncToolNames = null) {
+export function translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames = null, toolNameMap = null, asyncToolNames = null) {
   if (targetFormat === sourceFormat) return responseBody;
-  // Provider responded in OpenAI Chat Completions shape but the client speaks
-  // Responses API — convert so tool_calls/text surface as Responses `output`.
-  if (targetFormat === FORMATS.OPENAI && sourceFormat === FORMATS.OPENAI_RESPONSES) {
-    return openAICompletionToResponses(responseBody, customToolNames, asyncToolNames);
+  // Fork callers passed the async-name Set before upstream added the namespace Map.
+  if (toolNameMap instanceof Set) {
+    asyncToolNames = toolNameMap;
+    toolNameMap = null;
+  }
+  const grouped = toolNameMap?.has(RESPONSES_NAMESPACES);
+  if (sourceFormat === FORMATS.OPENAI_RESPONSES && targetFormat !== FORMATS.CLAUDE && (targetFormat === FORMATS.OPENAI || grouped)) {
+    const chat = translateNonStreamingResponse(responseBody, targetFormat, FORMATS.OPENAI, null, toolNameMap);
+    return openAICompletionToResponses(chat, customToolNames, toolNameMap, asyncToolNames);
   }
   if (targetFormat === FORMATS.OPENAI && sourceFormat === FORMATS.CLAUDE) {
     return openAICompletionToClaudeMessage(responseBody);
@@ -140,7 +115,7 @@ export function translateNonStreamingResponse(responseBody, targetFormat, source
         else if (part.text !== undefined) textContent += part.text;
         if (part.functionCall) {
           toolCalls.push({
-            id: `call_${part.functionCall.name}_${Date.now()}_${toolCalls.length}`,
+            id: part.functionCall.id || `call_${part.functionCall.name}_${Date.now()}_${toolCalls.length}`,
             type: "function",
             function: { name: part.functionCall.name, arguments: JSON.stringify(part.functionCall.args || {}) }
           });
@@ -196,7 +171,7 @@ export function translateNonStreamingResponse(responseBody, targetFormat, source
     // the request was translated to Claude format — the targetFormat is Claude but the
     // actual response is OpenAI-native and needs no further translation.
     if (responseBody.choices || (responseBody.content && !Array.isArray(responseBody.content))) {
-      return finishClaudeTranslation(responseBody, sourceFormat, customToolNames, asyncToolNames);
+      return finishClaudeTranslation(responseBody, sourceFormat, customToolNames, toolNameMap, asyncToolNames);
     }
 
     let textContent = "", thinkingContent = "";
@@ -239,7 +214,7 @@ export function translateNonStreamingResponse(responseBody, targetFormat, source
         total_tokens: (responseBody.usage.input_tokens || 0) + (responseBody.usage.output_tokens || 0)
       };
     }
-    return finishClaudeTranslation(result, sourceFormat, customToolNames, asyncToolNames);
+    return finishClaudeTranslation(result, sourceFormat, customToolNames, toolNameMap, asyncToolNames);
   }
 
   // Ollama
@@ -253,8 +228,11 @@ export function translateNonStreamingResponse(responseBody, targetFormat, source
 /**
  * Handle non-streaming response from provider.
  */
-export async function handleNonStreamingResponse({ providerResponse, provider, model, sourceFormat, targetFormat, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, reqLogger, toolNameMap, customToolNames, asyncToolNames, trackDone, appendLog, pxpipe, reqTag, log }) {
-  trackDone();
+export async function handleNonStreamingResponse(options) {
+  return readNonStreamingResponse(options).finally(options.trackDone);
+}
+
+async function readNonStreamingResponse({ providerResponse, provider, model, sourceFormat, targetFormat, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, reqLogger, toolNameMap, customToolNames, asyncToolNames, appendLog, pxpipe, reqTag, log }) {
   const contentType = providerResponse.headers.get("content-type") || "";
   let responseBody;
 
@@ -306,7 +284,7 @@ export async function handleNonStreamingResponse({ providerResponse, provider, m
   if (log?.line) log.line(reqTag, "📊", formatDoneLine({ usage, latency: { total: Date.now() - requestStartTime } }));
 
   const translatedResponse = needsTranslation(targetFormat, sourceFormat)
-    ? translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames, asyncToolNames)
+    ? translateNonStreamingResponse(responseBody, targetFormat, sourceFormat, customToolNames, toolNameMap, asyncToolNames)
     : responseBody;
   const isClaudeMessageResponse = sourceFormat === FORMATS.CLAUDE && translatedResponse?.type === "message";
   // Responses-format translation produces a `object:"response"` body with no
@@ -373,9 +351,12 @@ export async function handleNonStreamingResponse({ providerResponse, provider, m
     console.error("[RequestDetail] Failed to save:", err.message);
   });
 
+  const output = isResponsesResponse && targetFormat !== sourceFormat
+    ? translatedResponse
+    : restoreToolNames(translatedResponse, toolNameMap);
   return {
     success: true,
-    response: new Response(JSON.stringify(restoreToolNames(translatedResponse, toolNameMap)), {
+    response: new Response(JSON.stringify(output), {
       headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", ...upstreamResponseHeaders(providerResponse.headers) }
     })
   };
