@@ -100,7 +100,7 @@ async function main() {
   const subsetFontFace = new hb.Face(new hb.Blob(subsetTtf));
   const subsetHarfBuzzFont = new hb.Font(subsetFontFace);
   const missing = [];
-  for (const [name, glyph] of icons) {
+  for (const name of icons.keys()) {
     const buffer = new hb.Buffer();
     buffer.addText(name);
     buffer.guessSegmentProperties();
