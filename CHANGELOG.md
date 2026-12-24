@@ -1,3 +1,7 @@
+# v0.5.91-lfenergy.31 (candidate)
+
+- Model-list syncs no longer use the managed worker counter that belongs to the token refresh scheduler. The production refresh alarm read each sync as a completed refresh, so a sync could hide a stalled refresh or report a false failure. Drain still waits for a sync to finish. The database schema is unchanged from `.30`.
+
 # v0.5.91-lfenergy.30 (candidate)
 
 - Integrate upstream through v0.6.5 (`e6214d74`) while retaining opt-in Fast, dedicated Ultrafast, managed OAuth safeguards, and masked usage reporting. The new SQLite reasoning cache requires a schema migration.
