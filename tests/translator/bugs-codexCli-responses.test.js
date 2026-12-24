@@ -111,8 +111,10 @@ describe("OpenAI → Codex Responses (reverse)", () => {
       reasoning_effort: effort,
     }, true, {}, "codex");
     const out = new CodexExecutor().transformRequest(model, translated, true, {});
-    expect(out.instructions).toBe("Base\n\nWorkspace\n\nProject");
-    expect(out.input.map(item => [item.role, item.content[0].text])).toEqual([
+    expect(out.instructions).toBe("");
+    expect(out.input[0]).toMatchObject({ type: "additional_tools", role: "developer" });
+    expect(out.input.slice(1).map(item => [item.role, item.content[0].text])).toEqual([
+      ["developer", "Base\n\nWorkspace\n\nProject"],
       ["user", "Question"], ["system", "Correction"], ["developer", "Scope"], ["user", "Continue"],
     ]);
     expect(out.reasoning.effort).toBe(effort);
@@ -128,7 +130,11 @@ describe("OpenAI → Codex Responses (reverse)", () => {
       { role: "system", content: "Later" },
     ];
     const out = new CodexExecutor().transformRequest(model, { model, input }, true, {});
-    expect(out.input.map(item => item.role)).toEqual(["developer", "developer", "developer", "user", "system"]);
+    expect(out.input[0].type).toBe("additional_tools");
+    expect(out.input[1]).toMatchObject({ type: "message", role: "developer" });
+    expect(out.input.slice(2).map(item => [item.role, item.content])).toEqual([
+      ["developer", "Base"], ["developer", "Project"], ["developer", "More"], ["user", "Question"], ["system", "Later"],
+    ]);
   });
 
   it("does not hoist the first instruction when it arrives after a user turn", () => {

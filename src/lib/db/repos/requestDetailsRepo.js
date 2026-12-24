@@ -1,5 +1,6 @@
 import { getAdapter } from "../driver.js";
 import managed from "../managed.cjs";
+import { redactReasoning } from "../../../../open-sse/utils/requestLogger.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { getRequestScope } from "../../requestScope.js";
 import { serviceTier } from "open-sse/providers/shared.js";
@@ -157,11 +158,16 @@ function generateDetailId(model) {
 }
 
 function truncateField(obj, maxSize) {
-  const str = JSON.stringify(obj || {});
+  let redacted = false;
+  const str = JSON.stringify(obj || {}, function (key, value) {
+    const safe = redactReasoning.call(this, key, value);
+    if (safe !== value) redacted = true;
+    return safe;
+  });
   if (str.length > maxSize) {
     return { _truncated: true, _originalSize: str.length, _preview: str.substring(0, 200) };
   }
-  return obj || {};
+  return redacted ? JSON.parse(str) : obj || {};
 }
 
 async function flushToDatabase() {

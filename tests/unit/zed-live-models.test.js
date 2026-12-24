@@ -8,11 +8,8 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 
 // Transport stub BELOW resolveZedModels: proxyAwareFetch captures the native
 // fetch at import time, so stubbing globalThis.fetch cannot intercept it.
-// Mock the module instead; untouched hosts pass through to native fetch.
-const stub = vi.hoisted(() => {
-  const nativeFetch = globalThis.fetch.bind(globalThis);
-  return { mode: "ok", calls: [], nativeFetch };
-});
+// Reject unexpected hosts rather than sending a live request.
+const stub = vi.hoisted(() => ({ mode: "ok", calls: [] }));
 vi.mock("open-sse/utils/proxyFetch.js", () => ({
   proxyAwareFetch: async (url, options) => {
     const u = String(url);
@@ -28,9 +25,9 @@ vi.mock("open-sse/utils/proxyFetch.js", () => ({
       if (stub.mode === "empty") return Response.json({ models: [] });
       return Response.json(stub.catalog);
     }
-    return stub.nativeFetch(url, options);
+    throw new Error("Unexpected Zed test endpoint");
   },
-  default: async (url, options) => stub.nativeFetch(url, options),
+  default: async () => { throw new Error("Unexpected Zed test request"); },
 }));
 
 stub.catalog = {
@@ -65,7 +62,10 @@ stub.catalog = {
   default_model: "claude-opus-4-live",
 };
 
-beforeEach(() => {
+beforeEach(async () => {
+  const { deleteProviderConnectionsByProvider } = await import("@/lib/db/repos/connectionsRepo.js");
+  await deleteProviderConnectionsByProvider("zed");
+  globalThis.__routerCatalogPool.retryAfter.delete("zed");
   stub.mode = "ok";
   stub.calls.length = 0;
 });

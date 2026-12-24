@@ -35,6 +35,7 @@ beforeEach(async () => {
   process.env.NINEROUTER_HOTSWAP_ENROLLED_MANIFEST = receipt;
   process.env.NINEROUTER_HOTSWAP_REFRESH_DB = refresh;
   delete global._dbAdapter;
+  delete global.__routerCatalogPool;
   vi.resetModules();
 });
 afterEach(() => {
@@ -146,12 +147,15 @@ describe('managed family generation persistence', () => {
       } finally { clock.mockRestore(); }
     });
   }
-  it.each(['codex', 'gemini-cli', 'kiro', 'kiro-v1'])('renews %s model discovery twice without expiry drift', async route => {
+  it.each(['codex', 'gemini-cli', 'kiro', 'kiro-v1', 'codebuddy-cn'])('renews %s model discovery twice without expiry drift', async route => {
     const provider = route === 'kiro-v1' ? 'kiro' : route;
     const initial = { accessToken: 'fake-old', refreshToken: 'fake-same', providerSpecificData: { profileArn: 'fake-profile' } };
     db.prepare('UPDATE providerConnections SET provider=?,data=?').run(provider, JSON.stringify(initial));
     let now = Date.now(), grants = 0, catalogs = 0;
     const transport = async (url, options) => {
+      if (options.headers?.['X-Refresh-Token']) {
+        return Response.json({ code: 0, data: { accessToken: `fake-renewed-${++grants}`, expiresIn: 3600 } });
+      }
       if (/\/(token|refreshToken)$/.test(url)) {
         const access = `fake-renewed-${++grants}`;
         return Response.json(provider === 'kiro' ? { accessToken: access, expiresIn: 3600 } : { access_token: access, expires_in: 3600 });
@@ -160,7 +164,7 @@ describe('managed family generation persistence', () => {
       if (route === 'kiro-v1' && new URL(url).pathname !== '/ListAvailableModels') return Response.json({ data: [] });
       if (++catalogs % 2) return new Response(null, { status: provider === 'gemini-cli' ? 403 : 401 });
       expect(options.headers.Authorization === `Bearer fake-renewed-${grants}`).toBe(true);
-      return Response.json({ models: [{ id: 'fixture-model' }] });
+      return Response.json({ models: [{ id: 'fixture-model', supportsToolCall: true, maxInputTokens: 200000, maxOutputTokens: 16000 }] });
     };
     vi.doMock('undici', async () => ({ ...await vi.importActual('undici'), fetch: transport }));
     const { GET } = await import('@/app/api/providers/[id]/models/route.js');
@@ -182,10 +186,32 @@ describe('managed family generation persistence', () => {
         const flight = store.prepare("SELECT result FROM refresh_flights WHERE state='done' AND generation=?").get(generation);
         expect(saved.refreshGenerations.oauth).toBe(generation);
         expect(saved.expiresAt).toBe(JSON.parse(flight.result).expiresAt);
-        now = Date.parse(saved.expiresAt) + 1;
+        // The six-hour catalog TTL outlives the one-hour grant. Exercise renewal after both expire.
+        now += 6 * 60 * 60 * 1000;
       }
       expect([grants, catalogs]).toEqual([2, 4]);
     } finally { clock.mockRestore(); store.close(); }
+  });
+  it('tracks scheduled discovery through drain and discards a response after a slot change', async () => {
+    db.prepare('UPDATE providerConnections SET provider=?,data=?').run('codex', JSON.stringify({ accessToken: 'fixture' }));
+    const { default: runtime } = await import('@/lib/db/managed.cjs');
+    const active = vi.spyOn(runtime, 'isActiveSlot').mockReturnValue(true);
+    let inFlight;
+    const transport = vi.fn(async () => {
+      active.mockReturnValue(false);
+      inFlight = managed.workState().background;
+      return Response.json({ models: [{ slug: 'fixture-model' }] });
+    });
+    vi.doMock('undici', async () => ({ ...await vi.importActual('undici'), fetch: transport }));
+    try {
+      const { getProviderCatalog } = await import('@/lib/modelCatalog/sync.js');
+      await getProviderCatalog('codex', true, true);
+      await getProviderCatalog('codex', true, true);
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect(inFlight).toBeGreaterThan(0);
+      expect(managed.workState().background).toBe(0);
+      expect(db.prepare("SELECT value FROM kv WHERE scope='providerModels'").get()).toBeUndefined();
+    } finally { active.mockRestore(); }
   });
   it('refuses stale or uncommitted claims before contacting the issuer again', async () => {
     const { dedupRefresh, withRefreshAccount } = await import('../../open-sse/services/tokenRefresh/dedup.js');

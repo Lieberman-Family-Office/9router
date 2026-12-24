@@ -2,12 +2,13 @@ import { EventEmitter } from "events";
 import managed from "../managed.cjs";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
-import { getMeta, setMeta } from "../helpers/metaStore.js";
-
 import { bucketName, keyIdentity, maskApiKey, normalizeUsageDay } from "../helpers/usageKeys.js";
 
-const PENDING_TIMEOUT_MS = 60 * 1000;
+const PENDING_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+const ERROR_HIGHLIGHT_MS = 10 * 1000;
 const RING_CAP = 50;
+const RECENT_REQUEST_LIMIT = 20;
+const IMAGE_GENERATION_ENDPOINT = /^\/(?:api\/)?v1\/images\/generations\/?$/;
 const CONN_CACHE_TTL_MS = 30 * 1000;
 const PERIOD_MS = { "24h": 86400000, "7d": 604800000, "30d": 2592000000, "60d": 5184000000 };
 
@@ -18,14 +19,14 @@ if (!global._statsEmitter) {
   global._statsEmitter = new EventEmitter();
   global._statsEmitter.setMaxListeners(50);
 }
-if (!global._pendingTimers) global._pendingTimers = {};
+if (!global._pendingGroups) global._pendingGroups = new Map();
 if (!global._recentRing) global._recentRing = { items: [], initialized: false };
 if (!global._connectionMapCache) global._connectionMapCache = { map: {}, ts: 0 };
 if (!global._statsEmitTimers) global._statsEmitTimers = { pending: null, update: null };
 
 const pendingRequests = global._pendingRequests;
 const lastErrorProvider = global._lastErrorProvider;
-const pendingTimers = global._pendingTimers;
+const pendingGroups = global._pendingGroups;
 const recentRing = global._recentRing;
 const connCache = global._connectionMapCache;
 const statsEmitTimers = global._statsEmitTimers;
@@ -147,48 +148,72 @@ async function calculateCost(provider, model, tokens) {
   }
 }
 
+function adjustPending(counts, key, delta) {
+  const count = (counts[key] || 0) + delta;
+  if (count > 0) counts[key] = count;
+  else delete counts[key];
+}
+
+export function getActiveProviders() {
+  const providers = new Set();
+  for (const group of pendingGroups.values()) {
+    if (group.provider) providers.add(group.provider);
+  }
+  return [...providers];
+}
+
 export function trackPendingRequest(model, provider, connectionId, started, error = false) {
+  const key = JSON.stringify([connectionId, model, provider]);
+  let group = pendingGroups.get(key);
+  if (!started) {
+    // Legacy callers pair start/stop by account and model, not by handle.
+    const finish = group?.requests.values().next().value;
+    finish?.(error);
+    return;
+  }
+
+  if (!group) {
+    group = { provider, requests: new Set() };
+    pendingGroups.set(key, group);
+  }
   const modelKey = provider ? `${model} (${provider})` : model;
-  const timerKey = `${connectionId}|${modelKey}`;
-
-  if (!pendingRequests.byModel[modelKey]) pendingRequests.byModel[modelKey] = 0;
-  pendingRequests.byModel[modelKey] = Math.max(0, pendingRequests.byModel[modelKey] + (started ? 1 : -1));
-  if (pendingRequests.byModel[modelKey] === 0) delete pendingRequests.byModel[modelKey];
-
-  if (connectionId) {
-    if (!pendingRequests.byAccount[connectionId]) pendingRequests.byAccount[connectionId] = {};
-    if (!pendingRequests.byAccount[connectionId][modelKey]) pendingRequests.byAccount[connectionId][modelKey] = 0;
-    pendingRequests.byAccount[connectionId][modelKey] = Math.max(0, pendingRequests.byAccount[connectionId][modelKey] + (started ? 1 : -1));
-    if (pendingRequests.byAccount[connectionId][modelKey] === 0) {
-      delete pendingRequests.byAccount[connectionId][modelKey];
-      if (Object.keys(pendingRequests.byAccount[connectionId]).length === 0) {
-        delete pendingRequests.byAccount[connectionId];
-      }
+  const updateCounts = (delta) => {
+    adjustPending(pendingRequests.byModel, modelKey, delta);
+    if (connectionId) {
+      const counts = pendingRequests.byAccount[connectionId] ??= {};
+      adjustPending(counts, modelKey, delta);
+      if (!Object.keys(counts).length) delete pendingRequests.byAccount[connectionId];
     }
-  }
+    scheduleStatsEvent("pending");
+  };
 
-  if (started) {
-    clearTimeout(pendingTimers[timerKey]);
-    pendingTimers[timerKey] = setTimeout(() => {
-      delete pendingTimers[timerKey];
-      if (pendingRequests.byModel[modelKey] > 0) pendingRequests.byModel[modelKey] = 0;
-      if (connectionId && pendingRequests.byAccount[connectionId]?.[modelKey] > 0) {
-        pendingRequests.byAccount[connectionId][modelKey] = 0;
-      }
-      scheduleStatsEvent("pending");
-    }, PENDING_TIMEOUT_MS);
-  } else {
-    clearTimeout(pendingTimers[timerKey]);
-    delete pendingTimers[timerKey];
-  }
-
-  if (!started && error && provider) {
-    lastErrorProvider.provider = provider.toLowerCase();
-    lastErrorProvider.ts = Date.now();
-  }
-
-  // [PENDING] console line removed; lifecycle is visible via "▶" and "📊 done" lines
-  scheduleStatsEvent("pending");
+  const finish = (failed = false) => {
+    if (!group.requests.delete(finish)) return;
+    clearTimeout(timer);
+    if (failed && provider) {
+      lastErrorProvider.provider = provider.toLowerCase();
+      lastErrorProvider.ts = Date.now();
+      clearTimeout(lastErrorProvider.timer);
+      lastErrorProvider.timer = setTimeout(() => scheduleStatsEvent("pending"), ERROR_HIGHLIGHT_MS);
+      lastErrorProvider.timer.unref?.();
+    }
+    updateCounts(-1);
+    if (!group.requests.size) {
+      pendingGroups.delete(key);
+      statsEmitter.emit("activity");
+    }
+  };
+  const timer = setTimeout(finish, PENDING_IDLE_TIMEOUT_MS);
+  timer.unref?.();
+  group.requests.add(finish);
+  updateCounts(1);
+  if (group.requests.size === 1) statsEmitter.emit("activity");
+  return {
+    finish,
+    touch() {
+      if (group.requests.has(finish)) timer.refresh?.();
+    },
+  };
 }
 
 export async function getActiveRequests() {
@@ -210,30 +235,41 @@ export async function getActiveRequests() {
   }
 
   await ensureRingInitialized();
-  const seen = new Set();
-  const recentRequests = [...recentRing.items]
-    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
-    .map((e) => {
-      const t = e.tokens || {};
-      return {
-        timestamp: e.timestamp, model: e.model, provider: e.provider || "",
-        promptTokens: t.prompt_tokens || t.input_tokens || 0,
-        completionTokens: t.completion_tokens || t.output_tokens || 0,
-        status: e.status || "ok",
-      };
-    })
-    .filter((e) => {
-      if (e.promptTokens === 0 && e.completionTokens === 0) return false;
-      const minute = e.timestamp ? e.timestamp.slice(0, 16) : "";
-      const key = `${e.model}|${e.provider}|${e.promptTokens}|${e.completionTokens}|${minute}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-    .slice(0, 20);
+  const recentRequests = buildRecentRequests(
+    [...recentRing.items].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
+  );
 
-  const errorProvider = (Date.now() - lastErrorProvider.ts < 10000) ? lastErrorProvider.provider : "";
+  const errorProvider = (Date.now() - lastErrorProvider.ts < ERROR_HIGHLIGHT_MS) ? lastErrorProvider.provider : "";
   return { activeRequests, recentRequests, errorProvider, pending: pendingRequests };
+}
+
+function buildRecentRequests(rows) {
+  const seen = new Set();
+  const recent = [];
+  for (const row of rows) {
+    const { timestamp, model } = row;
+    const provider = row.provider || "";
+    const tokens = parseJson(row.tokens, {}) || {};
+    const promptTokens = tokens.prompt_tokens || tokens.input_tokens || 0;
+    const completionTokens = tokens.completion_tokens || tokens.output_tokens || 0;
+
+    // Distinct image requests often have identical or missing token counts.
+    if (!IMAGE_GENERATION_ENDPOINT.test(row.endpoint)) {
+      if (promptTokens === 0 && completionTokens === 0) continue;
+      const minute = timestamp ? timestamp.slice(0, 16) : "";
+      const key = `${model}|${provider}|${promptTokens}|${completionTokens}|${minute}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+
+    recent.push({
+      timestamp, model, provider, promptTokens, completionTokens,
+      cachedTokens: tokens.cached_tokens || tokens.cache_read_input_tokens || 0,
+      status: row.status || "ok",
+    });
+    if (recent.length === RECENT_REQUEST_LIMIT) break;
+  }
+  return recent;
 }
 
 export async function saveRequestUsage(entry) {
@@ -258,7 +294,8 @@ export async function saveRequestUsage(entry) {
     }
     // History, daily summary, and lifetime count commit together.
     db.transaction(() => {
-      const existing = db.get(
+      // Each image completion is already reported once, even when two finish in the same millisecond.
+      const existing = !IMAGE_GENERATION_ENDPOINT.test(entry.endpoint) && db.get(
         `SELECT id, endpoint FROM usageHistory
          WHERE timestamp = ?
            AND COALESCE(provider, '') = COALESCE(?, '')
@@ -355,7 +392,41 @@ function loadDaysInRange(adapter, maxDays) {
   return adapter.all(`SELECT dateKey, data FROM usageDaily WHERE dateKey >= ? ORDER BY dateKey ASC`, [cutoffKey]);
 }
 
-export async function getUsageStats(period = "all") {
+// Match the dashboard's local calendar days, except for the rolling 24h window.
+function usageStart(period) {
+  if (period === "all") return "";
+  if (period === "24h") return new Date(Date.now() - PERIOD_MS["24h"]).toISOString();
+  const days = { today: 1, "7d": 7, "30d": 30, "60d": 60 }[period];
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  start.setDate(start.getDate() - days + 1);
+  return start.toISOString();
+}
+
+// A user-provided display name can contain this or another key's credential.
+function safeKeyName(name, keys) {
+  return keys.some(({ key }) => key && name?.includes(key)) ? null : name;
+}
+
+export async function getKeyUsage(period = "7d", keyId = null) {
+  const db = await getAdapter();
+  // Keep the time predicate in the join so inactive keys still have a row.
+  const rows = db.all(
+    `SELECT k.id AS keyId, k.name AS keyName, COUNT(h.id) AS requests,
+            COALESCE(SUM(h.promptTokens), 0) AS promptTokens,
+            COALESCE(SUM(h.completionTokens), 0) AS completionTokens,
+            COALESCE(SUM(h.cost), 0) AS cost, MAX(h.timestamp) AS lastUsed
+     FROM apiKeys k
+     LEFT JOIN usageHistory h ON h.apiKey = k.key AND h.timestamp >= ?
+     ${keyId !== null ? "WHERE k.id = ?" : ""}
+     GROUP BY k.id, k.name ORDER BY k.createdAt, k.id`,
+    keyId !== null ? [usageStart(period), keyId] : [usageStart(period)]
+  );
+  const keys = db.all("SELECT key FROM apiKeys");
+  return rows.map(row => ({ ...row, keyName: safeKeyName(row.keyName, keys) }));
+}
+
+export async function getUsageStats(period = "all", keyId = null) {
   const db = await getAdapter();
 
   const [{ getProviderConnections }, { getApiKeys }, { getProviderNodes }] = await Promise.all([
@@ -376,51 +447,40 @@ export async function getUsageStats(period = "all") {
   } catch {}
 
   let allApiKeys = [];
-  try { allApiKeys = await getApiKeys(); } catch {}
-  const names = new Map(allApiKeys.filter(k => k.key).map(k => [keyIdentity(k.key), k.name === k.key ? null : k.name]));
+  try { allApiKeys = await getApiKeys(); } catch (error) {
+    if (keyId !== null) throw error;
+  }
+  const names = new Map(allApiKeys.filter(k => k.key).map(k => [keyIdentity(k.key), safeKeyName(k.name, allApiKeys)]));
   const publicIds = new Map();
   function keyFields(id, apiKeyMasked) {
     if (id && !publicIds.has(id)) publicIds.set(id, `key-${publicIds.size + 1}`);
     return { apiKeyMasked, keyName: names.get(id) || apiKeyMasked || "Local (No API Key)", apiKeyKey: publicIds.get(id) || "local-no-key" };
   }
 
+  const selected = keyId === null ? null : allApiKeys.find((k) => k.id === keyId);
+  if (keyId !== null && !selected?.key) return null;
+  const keyParams = selected ? [selected.key] : [];
+  // Live pending/error state is global and cannot be attributed to one key.
+  const pending = selected ? { byAccount: {}, byModel: {} } : pendingRequests;
+
   // recentRequests from live history (last 100 entries enough for 20 deduped)
-  const recentRows = db.all(`SELECT timestamp, provider, model, tokens, status FROM usageHistory ORDER BY id DESC LIMIT 100`);
-  const seen = new Set();
-  const recentRequests = recentRows
-    .map((r) => {
-      const t = parseJson(r.tokens, {}) || {};
-      return {
-        timestamp: r.timestamp, model: r.model, provider: r.provider || "",
-        promptTokens: t.prompt_tokens || t.input_tokens || 0,
-        completionTokens: t.completion_tokens || t.output_tokens || 0,
-        cachedTokens: t.cached_tokens || t.cache_read_input_tokens || 0,
-        status: r.status || "ok",
-      };
-    })
-    .filter((e) => {
-      if (e.promptTokens === 0 && e.completionTokens === 0) return false;
-      const minute = e.timestamp ? e.timestamp.slice(0, 16) : "";
-      const key = `${e.model}|${e.provider}|${e.promptTokens}|${e.completionTokens}|${minute}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-    .slice(0, 20);
+  const recentRows = db.all(`SELECT timestamp, provider, model, endpoint, tokens, status FROM usageHistory
+    ${selected ? "WHERE apiKey = ?" : ""} ORDER BY id DESC LIMIT 100`, keyParams);
+  const recentRequests = buildRecentRequests(recentRows);
 
   const stats = {
     totalRequests: 0,
     totalPromptTokens: 0, totalCompletionTokens: 0, totalCachedTokens: 0, totalCost: 0,
     byProvider: {}, byModel: {}, byAccount: {}, byApiKey: {}, byEndpoint: {},
     last10Minutes: [],
-    pending: pendingRequests,
+    pending,
     activeRequests: [],
     recentRequests,
-    errorProvider: (Date.now() - lastErrorProvider.ts < 10000) ? lastErrorProvider.provider : "",
+    errorProvider: !selected && (Date.now() - lastErrorProvider.ts < ERROR_HIGHLIGHT_MS) ? lastErrorProvider.provider : "",
   };
 
   // Active requests
-  for (const [connectionId, models] of Object.entries(pendingRequests.byAccount)) {
+  for (const [connectionId, models] of Object.entries(pending.byAccount)) {
     for (const [modelKey, count] of Object.entries(models)) {
       if (count > 0) {
         const accountName = connectionMap[connectionId] || `Account ${connectionId.slice(0, 8)}...`;
@@ -445,8 +505,8 @@ export async function getUsageStats(period = "all") {
     stats.last10Minutes.push(bucketMap[ts]);
   }
   const recent10 = db.all(
-    `SELECT timestamp, promptTokens, completionTokens, cost FROM usageHistory WHERE timestamp >= ? AND timestamp <= ?`,
-    [tenMinutesAgo.toISOString(), now.toISOString()]
+    `SELECT timestamp, promptTokens, completionTokens, cost FROM usageHistory WHERE timestamp >= ? AND timestamp <= ? ${selected ? "AND apiKey = ?" : ""}`,
+    [tenMinutesAgo.toISOString(), now.toISOString(), ...keyParams]
   );
   for (const r of recent10) {
     const tt = new Date(r.timestamp).getTime();
@@ -459,7 +519,7 @@ export async function getUsageStats(period = "all") {
     }
   }
 
-  const useDailySummary = period !== "24h" && period !== "today";
+  const useDailySummary = !selected && period !== "24h" && period !== "today";
 
   if (useDailySummary) {
     const periodDays = { "7d": 7, "30d": 30, "60d": 60 };
@@ -581,18 +641,10 @@ export async function getUsageStats(period = "all") {
       if (stats.byEndpoint[endpointKey] && new Date(ts) > new Date(stats.byEndpoint[endpointKey].lastUsed)) stats.byEndpoint[endpointKey].lastUsed = ts;
     }
   } else {
-    // 24h / today: live history
-    let cutoff;
-    if (period === "today") {
-      const startOfDay = new Date();
-      startOfDay.setHours(0, 0, 0, 0);
-      cutoff = startOfDay.toISOString();
-    } else {
-      cutoff = new Date(Date.now() - PERIOD_MS["24h"]).toISOString();
-    }
+    // Daily totals do not preserve the connection and endpoint for each key.
     const filtered = db.all(
-      `SELECT timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, tokens FROM usageHistory WHERE timestamp >= ?`,
-      [cutoff]
+      `SELECT timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, tokens FROM usageHistory WHERE timestamp >= ? ${selected ? "AND apiKey = ?" : ""}`,
+      [usageStart(period), ...keyParams]
     );
 
     for (const r of filtered) {

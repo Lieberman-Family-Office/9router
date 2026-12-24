@@ -4,6 +4,7 @@
 
 import { getCapabilitiesForModel } from "../../providers/capabilities.js";
 import { getThinkingLevels } from "../../providers/thinkingLevels.js";
+import { CODEX_PERSISTENT } from "../../providers/registry/codex.js";
 import { PROVIDERS } from "../../providers/index.js";
 import { LEVEL_TO_BUDGET, budgetToLevel, effortToBudget, effortToThinkingLevel } from "./thinking.js";
 import {
@@ -51,7 +52,7 @@ function parseThinkingToken(raw) {
   if (raw === "none" || raw === "off") return { mode: "none" };
   if (raw === "auto") return { mode: "auto" };
   if (/^\d+$/.test(raw)) return { mode: "budget", budget: Number(raw) };
-  if (LEVEL_TO_BUDGET[raw] !== undefined) return { mode: "level", level: raw };
+  if (raw === CODEX_PERSISTENT.level || LEVEL_TO_BUDGET[raw] !== undefined) return { mode: "level", level: raw };
   return null;
 }
 
@@ -371,7 +372,18 @@ function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "",
   const none = cfg.mode === "none";
   const canDisable = caps.thinkingCanDisable !== false;
   // Model cannot disable thinking → clamp "none" to minimal effort instead.
-  const eff = none && !canDisable ? { mode: "level", level: "minimal" } : cfg;
+  let eff = none && !canDisable ? { mode: "level", level: "minimal" } : cfg;
+
+  // Some endpoints expose only a subset of the standard effort levels.
+  if (caps.thinkingLevels && supportedLevels?.length && eff.mode !== "none") {
+    const level = toLevel(eff);
+    if (!supportedLevels.includes(level)) {
+      let fallback = "high";
+      if (level === "minimal") fallback = "low";
+      if (level === "xhigh" || level === "max" || level === "ultra") fallback = supportedLevels.at(-1);
+      eff = { mode: "level", level: fallback };
+    }
+  }
 
   switch (fmt) {
     case "openai": {
@@ -575,7 +587,6 @@ export function applyThinking(targetFormat, model, body, provider = null, intent
   const preservedText = pickTextConfig(body);
   const priorMultiAgent = body.multi_agent;
   const priorContextManagement = body.context_management;
-  const cfg = override || intent || extractThinking(body) || (forcesToolUse(body) ? null : defaultIntent);
   const caps = getCapabilitiesForModel(provider, cleanModel);
 
   // Model cannot reason → strip any stray thinking fields.
@@ -590,10 +601,14 @@ export function applyThinking(targetFormat, model, body, provider = null, intent
     applyTextConfigToBody(body, textMerged0);
     return body;
   }
+  const supportedLevels = getThinkingLevels(provider, cleanModel);
+  // Ignore an unsupported Persistent suffix without discarding other suffix tokens or client effort.
+  const effortOverride = override?.level === CODEX_PERSISTENT.level && !supportedLevels?.includes(override.level)
+    ? null : override;
+  const cfg = effortOverride || intent || extractThinking(body) || (forcesToolUse(body) ? null : defaultIntent);
   const clientDisplay = typeof body.thinking?.display === "string" ? body.thinking.display : intent?.display;
   if (cfg) {
     const fmt = resolveFormat(targetFormat, cleanModel, provider);
-    const supportedLevels = getThinkingLevels(provider, cleanModel);
     stripAll(body);
     const display = clientDisplay || cfg.display || (provider === "claude" && THINKING_ON_BY_DEFAULT.test(cleanModel) ? "summarized" : undefined);
     applyFormat(fmt, body, cfg, caps, supportedLevels, display, cleanModel, isOpenAICompatibleNode(provider));

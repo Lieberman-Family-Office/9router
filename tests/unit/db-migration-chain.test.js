@@ -83,6 +83,27 @@ describe("Schema migrations", () => {
     expect(aliases).toHaveLength(1);
   });
 
+  it("adds encrypted replay storage to v2 without changing existing key restrictions", async () => {
+    const { getAdapter } = await import("@/lib/db/driver.js");
+    const db = await getAdapter();
+    db.exec("DROP TABLE thinkingCache");
+    db.run("UPDATE _meta SET value='2' WHERE key='backupSchemaVersion'");
+    db.run("INSERT INTO apiKeys(id,key,createdAt,accessRestricted,accessAllow,limitType,limitValue,limitReset,expiresAt) VALUES(?,?,?,?,?,?,?,?,?)",
+      ["k1", "fixture-only", "2026-01-01", 1, '["cx/gpt-6-astra"]', "tokens", 100, "daily", "2027-01-01"]);
+    const before = db.get("SELECT * FROM apiKeys WHERE id='k1'");
+    db.close();
+    delete global._dbAdapter;
+    vi.resetModules();
+    const migrated = await (await import("@/lib/db/driver.js")).getAdapter();
+    expect(migrated.get("SELECT * FROM apiKeys WHERE id='k1'")).toEqual(before);
+    expect(migrated.all("PRAGMA index_info(idx_thinking_expiry)").map(i => i.name)).toEqual(["expiresAt", "sizeBytes"]);
+    const { writeThinking, readThinking } = await import("@/lib/db/repos/thinkingRepo.js");
+    expect(writeThinking([{ kind: "codex", id: "turn", value: "private-fixture" }])).toBe(true);
+    expect(readThinking("codex", "turn")).toBe("private-fixture");
+    expect(migrated.get("SELECT payload FROM thinkingCache").payload).not.toContain("private-fixture");
+    expect(migrated.all("PRAGMA foreign_key_check")).toEqual([]);
+  });
+
   it("auto-sync re-creates missing index when DB lacks it", async () => {
     const { getAdapter } = await import("@/lib/db/driver.js");
     const db = await getAdapter();

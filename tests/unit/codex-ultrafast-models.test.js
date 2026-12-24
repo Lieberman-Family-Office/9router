@@ -14,6 +14,11 @@ vi.mock("@/models", () => ({
   getModelAliases: async () => mocks.aliases,
   setModelAlias: vi.fn(), addCustomModel: vi.fn(),
 }));
+vi.mock("@/lib/db/repos/connectionsRepo.js", () => ({
+  getProviderConnections: async ({ provider }) => mocks.connections.filter(c => c.provider === provider),
+  readProviderCatalogs: async () => new Map(mocks.catalogs),
+  saveProviderCatalog: async (conn, entry) => mocks.catalogs.set(conn.provider, entry),
+}));
 vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: async () => mocks.disabled }));
 vi.mock("open-sse/services/copilotModels.js", () => ({ resolveCopilotModels: async () => ({ models: mocks.live }) }));
 const { buildModelsList } = await import("../../src/app/api/v1/models/route.js");
@@ -25,6 +30,8 @@ beforeEach(() => {
   mocks.custom = [];
   mocks.aliases = {};
   mocks.live = [];
+  mocks.catalogs = new Map();
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ data: [] })));
 });
 
 it.each(["static", "enabled", "live", "custom", "alias"])("does not advertise removed models from %s catalogs", async source => {
@@ -69,6 +76,36 @@ it("shows Fast options in the picker and models API only for enabled base routes
   }
 });
 
+it("shares one healthy account for six hours, then serves stale models and rotates on retry", async () => {
+  const { getProviderCatalog } = await import("@/lib/modelCatalog/sync.js");
+  mocks.connections = ["bad", "first", "second"].map(id => ({
+    id, provider: "codex", isActive: true, accessToken: `fixture-${id}`,
+    testStatus: id === "bad" ? "error" : "active", providerSpecificData: { chatgptAccountId: id },
+  }));
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  const calls = [];
+  vi.stubGlobal("fetch", async (_, { headers }) => {
+    calls.push(headers["ChatGPT-Account-Id"]);
+    if (calls.length === 2) return new Response(null, { status: 503 });
+    return Response.json({ models: [{ slug: `fixture-model-${calls.length}` }] });
+  });
+  try {
+    const [first, joined] = await Promise.all([getProviderCatalog("codex"), getProviderCatalog("codex")]);
+    expect(joined).toEqual(first);
+    expect(first.models[0].id).toBe("fixture-model-1");
+    now += 6 * 60 * 60 * 1000 - 1;
+    expect(await getProviderCatalog("codex")).toEqual(first);
+    expect(calls).toEqual(["first"]);
+    now++;
+    const stale = await getProviderCatalog("codex");
+    expect(stale.models).toEqual(first.models);
+    expect(stale.warning).toMatch(/last saved/);
+    expect((await getProviderCatalog("codex", true)).models[0].id).toBe("fixture-model-3");
+    expect(calls).toEqual(["first", "first", "second"]);
+  } finally { clock.mockRestore(); }
+});
+
 it("honors per-account tier exclusions without making Fast the default", async () => {
   mocks.connections[0].accessToken = "test-token";
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ models: [
@@ -84,10 +121,23 @@ it("honors per-account tier exclusions without making Fast the default", async (
   expect(astra.default_service_tier).toBeUndefined();
   expect(models.map(m => m.id)).toContain("gpt-6-astra-fast");
   expect(models.map(m => m.id)).not.toContain("gpt-6.2-sol-fast");
+  const { catalogModelsByProvider, buildModelGroups } = await import("@/shared/utils/selectableModels");
+  const liveModels = catalogModelsByProvider(mocks.catalogs);
+  for (const enabledModels of [[], ["gpt-6.2-sol", "gpt-6-astra"]]) {
+    mocks.connections[0].providerSpecificData = { enabledModels };
+    const groups = buildModelGroups({ connections: mocks.connections, liveModels });
+    const list = await buildModelsList(["llm"]);
+    expect(list.find(m => m.id === "cx/gpt-6.2-sol").service_tiers).toBeUndefined();
+    for (const ids of [groups.codex.models.map(m => m.value), list.map(m => m.id)]) {
+      expect(ids).toContain("cx/gpt-6-astra-fast");
+      expect(ids).not.toContain("cx/gpt-6.2-sol-fast");
+    }
+  }
 });
 
 it.each(["codex", "github", "openai-compatible-test", "anthropic-compatible-test"])("filters removed models from %s discovery", async provider => {
   mocks.connections = [{ id: "test", provider, accessToken: "test-token", apiKey: "test-key", providerSpecificData: { baseUrl: "https://models.test/v1" } }];
+  mocks.live = [{ id: "gpt-5.4-mini" }, { id: "gpt-6-astra" }];
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ data: [
     { id: "gpt-5.4-mini", capabilities: { type: "chat" } },
     { id: "gpt-6-astra", capabilities: { type: "chat" } },
